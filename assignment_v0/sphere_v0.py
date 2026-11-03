@@ -7,7 +7,7 @@ import pypardiso
 from scipy.integrate import cumulative_trapezoid
 import matplotlib.pyplot as plt
 from IPython.display import Audio
-
+from ngsolve.webgui import Draw
 
 """-----------------------------Geometry and Solid-----------------------------------"""
 """    Creates the sphere and the mesh with ngsolve and 
@@ -176,7 +176,7 @@ for c in range(3):
     Each mode is modeled as an indepedent oscillator, and their response to 
     the strike is calculated with the use of Duhamel's integral."""
 
-strike_point=(0.25, 0, 0) 
+strike_point=(0.25, 0.0, 0.0) 
 radius=0.03  #radius of impact
 tau=1.0e-4  #duration of impact
 F0=100.0   #amplitude of force
@@ -309,7 +309,56 @@ plt.title("motion at the strike point: all modes together")
 plt.tight_layout()
 plt.show()
 
+"""--------------ngsolve-widgets----------"""
+
+#settings for the webgui
+look = {                              
+    "Colormap": {"ncolors": 64}, # smooth gradient
+    "Objects": {"Wireframe": True, "Edges": False, "Axes": False},  # no mesh lines
+    "subdivision": 3,  # smoother curved surfaces
+}
+
+size: float = 2 * sphere_radius  #size of the solid (diametros)
 
 
+#animation of mode k
+def animate_mode(k, exaggeration=0.1, n_frames=40):
+    biggest = np.linalg.norm(D[k], axis=-1).max()   #norm of the displacmetns (takes the max)
+    scale = exaggeration * size / biggest     #scale is porpotional to the biggest displacment
+
+    frames = ng.GridFunction(fes, multidim=0)  #builds something like a flibook
+    frame = ng.GridFunction(fes)  #every frame of it
+    for j in range(n_frames):
+        swing = np.cos(2 * np.pi * j / n_frames) #the oscillation, the time part of the mode's movement 
+                                                 #slowed down (noonse can see 5000hz swings), without damping
+        frame.vec.FV().NumPy()[:] = swing * vecs[:, k] * scale #loads the moad into the frame
+        frames.AddMultiDimComponent(frame.vec) #coies it into the flipbook
+
+    Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
+         autoscale=False, min=0, max=exaggeration * size, settings = look)
 
 
+#experiment with the strike vector as well
+
+hit = points[i]   # the struck surface vertex i
+arrow_start = hit - 0.2 * size * d    # 20 % of the size away, outside the sphere
+
+strike_dot = {"type": "points", "position": list(hit), "size": 15,
+                              "color": "black", "name": "strike point"}     #strike point
+strike_line = {"type": "lines", "position": list(arrow_start) + list(hit),
+                               "color": "black", "name": "strike direction"}   #strike direction
+
+
+def animate_strike_mode(k, exaggeration=0.1, n_frames=20):
+    biggest = np.linalg.norm(D[k], axis=-1).max()    
+    scale = exaggeration * size / biggest       
+
+    frames = ng.GridFunction(fes, multidim=0)
+    frame = ng.GridFunction(fes)
+    for j in range(n_frames):
+        swing = np.cos(2 * np.pi * j / n_frames)
+        frame.vec.FV().NumPy()[:] = swing * vecs[:, k] * scale
+        frames.AddMultiDimComponent(frame.vec)
+
+    Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
+         autoscale=False, min=0, max=exaggeration * size, settings = look, objects=[strike_dot, strike_line])
