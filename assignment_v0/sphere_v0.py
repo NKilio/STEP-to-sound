@@ -24,12 +24,21 @@ rho=7850.0
 eta=3e-4
 
 #Secons and first Lame parameters respectively
-mu=E/(2*(1+nu))
-lam=E*nu/((1+nu)*(1-2*nu))
+def lame (E, nu):
+    mu = E / (2 * (1 + nu))
+    lam = E * nu / ((1 + nu) * (1 - 2 * nu))
+    return mu, lam
 
-#The sphere
+mu, lam = lame (E, nu)
+
+#The sphere as a blueprint
+def sphere_geo(radius):
+    from netgen.occ import Sphere, Pnt
+    blueprint = Sphere(Pnt(0, 0, 0), radius)
+    return blueprint
+
 sphere_radius = 0.25
-sphere = Sphere(Pnt(0, 0, 0), sphere_radius)
+sphere = sphere_geo(sphere_radius)
 
 #The mesh on the sphere
 maxh=0.05   #Bigest allowed element of the mesh
@@ -59,6 +68,7 @@ def strain(u):
 def stress(eps):
         return 2*mu*eps + lam*ng.Trace(eps)*ng.Id(3)
 
+    
 #The mass matrix assembled from it's bilinear form
 mass = ng.BilinearForm(fes)
 mass += rho * ng.InnerProduct(u, v) * ng.dx #weak form
@@ -168,7 +178,7 @@ for c in range(3):
 
 strike_point=(0.25, 0, 0) 
 radius=0.03  #radius of impact
-tau=2.0e-4  #duration of impact
+tau=1.0e-4  #duration of impact
 F0=100.0   #amplitude of force
 
 i = np.argmin(np.linalg.norm(points - np.array(strike_point), axis=1))  # which surface vertex is at strike_point
@@ -268,16 +278,31 @@ for k in range(len(freqs)):
 
 """-------------------Plots----------------"""
 
-BLUE = "#1D6FA3"
-ORANGE = "#D85A30"
+
+#The graph looked jagged because the 44100 per seconnd sampling poitns were too little for the first 10 periods
+#of the lowest mode: about 10/5000 = 2 ms in total. Now it uses a new q for the specified time frame.
+def q_probe(times):
+    q_out = np.zeros((len(freqs), len(times)))
+    
+    for k in range(len(freqs)):
+        S_tau = cumulative_trapezoid(pulse_s * np.exp(-lamda[k] * s), s, initial=0)
+        S = np.interp(times, s, S_tau.real) + 1j * np.interp(times, s, S_tau.imag)
+        E = np.exp(lamda[k] * times) * S 
+        q_out[k]   = b[k] / wd[k] * E.imag 
+    return q_out
+
+#4000 sampling points in the first 2 ms
+periods = 10
+t_fine = np.linspace(0, periods / freqs [0], 4000)
+q_out = q_probe(t_fine)
 
 #motion of the strike point along the strike direction, all modes together
 probe_modes = D[:, i, :] @ d      #how much each mode moves the strike point along d
-u_probe = probe_modes @ q    #sum over modes of probe_modes[k] * q[k]
+u_probe = probe_modes @ q_out    #sum over modes of probe_modes[k] * q_out[k]
 
-show = t < 10 / freqs[0]
+show = t_fine < periods / freqs[0]
 plt.figure(figsize=(11, 3))
-plt.plot(t[show] * 1e3, u_probe[show] * 1e6, lw=0.8)
+plt.plot(t_fine[show] * 1e3, u_probe[show] * 1e6, lw=0.8)
 plt.xlabel("t [ms]")
 plt.ylabel("displacement [μm]")
 plt.title("motion at the strike point: all modes together")
