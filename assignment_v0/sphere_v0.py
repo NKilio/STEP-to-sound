@@ -164,7 +164,7 @@ for p in range(len(points)):
 n = fes.ndof // 3      
 #vecs keep the displacments as blocks of x, y, z coordinates. The first n are the x-displacments, vertices first then edges etc.
 #This loop "slices" these blocks, and turns the 2D (matrix of blocks) into a 3D array (cube, where each 
-#slice along each depth is the correspondiing block). Only vertices are picked (no edges)
+#slice along each depth is the correspondiing block). Only surface vertices are picked (no edges, no inside)
 D = np.empty((vecs.shape[1], len(points), 3)) 
 for c in range(3):
     D[:, :, c] = vecs[c * n + vertex_ids, :].T  
@@ -281,7 +281,12 @@ for k in range(len(freqs)):
 
 #The graph looked jagged because the 44100 per seconnd sampling poitns were too little for the first 10 periods
 #of the lowest mode: about 10/5000 = 2 ms in total. Now it uses a new q for the specified time frame.
-def q_probe(times):
+#damping_boost added for animation purposes
+def q_probe(times, damping_boost=1.0):
+    z = zeta * damping_boost  #damping boosted
+    wd_b = w * np.sqrt(1 - z**2) #new w_d
+    lamda_b = -z * w + 1j * wd_b #new lamda
+    
     q_out = np.zeros((len(freqs), len(times)))
     
     for k in range(len(freqs)):
@@ -362,3 +367,23 @@ def animate_strike_mode(k, exaggeration=0.1, n_frames=20):
 
     Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
          autoscale=False, min=0, max=exaggeration * size, settings = look, objects=[strike_dot, strike_line])
+
+
+
+#the full movement
+
+def animation_full(duration = 2e-3, n_frames = 60, exaggeration = 0.05, damping_bppst = 1.0):
+    times = np.linspace(0, duration, n_frames)  #same idea as the refined graph for the use of q_probe
+    U = vecs @ q_probe(times)
+    scale = exaggeration * size / np.abs(U).max() #the bigeest displacment at any direction at any point
+
+    frames = ng.GridFunction(fes, multidim=0)
+    frame = ng.GridFunction(fes)
+
+    for j in range (n_frames):
+        frame.vec.FV().NumPy()[:] = U[:, j] * scale  
+        frames.AddMultiDimComponent(frame.vec)
+
+    Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
+         autoscale=False, min=0, max=exaggeration * size, settings=look,
+         objects=[strike_dot, strike_line])            
