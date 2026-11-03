@@ -290,10 +290,10 @@ def q_probe(times, damping_boost=1.0):
     q_out = np.zeros((len(freqs), len(times)))
     
     for k in range(len(freqs)):
-        S_tau = cumulative_trapezoid(pulse_s * np.exp(-lamda[k] * s), s, initial=0)
+        S_tau = cumulative_trapezoid(pulse_s * np.exp(-lamda_b[k] * s), s, initial=0)
         S = np.interp(times, s, S_tau.real) + 1j * np.interp(times, s, S_tau.imag)
-        E = np.exp(lamda[k] * times) * S 
-        q_out[k]   = b[k] / wd[k] * E.imag 
+        E = np.exp(lamda_b[k] * times) * S 
+        q_out[k]   = b[k] / wd_b[k] * E.imag 
     return q_out
 
 #4000 sampling points in the first 2 ms
@@ -372,10 +372,32 @@ def animate_strike_mode(k, exaggeration=0.1, n_frames=20):
 
 #the full movement
 
-def animation_full(duration = 2e-3, n_frames = 60, exaggeration = 0.05, damping_bppst = 1.0):
+def animation_full(duration = 2e-3, n_frames = 60, exaggeration = 0.05):
     times = np.linspace(0, duration, n_frames)  #same idea as the refined graph for the use of q_probe
     U = vecs @ q_probe(times)
-    scale = exaggeration * size / np.abs(U).max() #the bigeest displacment at any direction at any point
+    scale = exaggeration * size / np.abs(U).max() #largest single displacement value, over all unknowns and frames
+
+    frames = ng.GridFunction(fes, multidim=0)
+    frame = ng.GridFunction(fes)
+
+    for j in range (n_frames):
+        frame.vec.FV().NumPy()[:] = U[:, j] * scale  
+        frames.AddMultiDimComponent(frame.vec)
+
+    Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
+         autoscale=False, min=0, max=exaggeration * size, settings=look,
+         objects=[strike_dot, strike_line])  
+
+
+def animation_full_damped(duration = 2e-3, n_frames = 200, exaggeration = 0.05, fade=0.001):
+    w0 = 2 * np.pi * freqs[0]                            
+    damping_boost = np.log(1 / fade) / (zeta * w0 * duration) #The modes fade on a factor of e^(-ζωt) wothout the damping boost
+            #e^(-(db)*ζωt) with it. fade --> target energy of the motion after the "duration". Solving the equatio
+            #e^(-(db)*ζωt) = fade gives the target damping boost
+
+    times = np.linspace(0, duration, n_frames)  #same idea as the refined graph for the use of q_probe
+    U = vecs @ q_probe(times, damping_boost)
+    scale = exaggeration * size / np.abs(U).max() #largest single displacement value, over all unknowns and frames
 
     frames = ng.GridFunction(fes, multidim=0)
     frame = ng.GridFunction(fes)
