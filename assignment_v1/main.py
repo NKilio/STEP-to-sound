@@ -5,40 +5,30 @@ from scipy.sparse.linalg import eigsh, LinearOperator
 from netgen.occ import Pnt, OCCGeometry 
 import pypardiso
 from scipy.integrate import cumulative_trapezoid
-import matplotlib.pyplot as plt
-from IPython.display import Audio
-from ngsolve.webgui import Draw
 import csv
 from pathlib import Path
 from types import SimpleNamespace
 
-"""
-    Kinda ugly way to make my code run for imported STEP files, by turning the whole
-    script into a huge function, but as they say, if it works dont touch it !!
-"""
 
-def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point=None, 
-            radius=None, tau=1.0e-4, F0=100.0, direction=None, mic=None, duration=3.0):
 
-    """ ----------------------------------Parameters-------------------------------------
-    
-
-    shape         STEP file from geometries dir
-    material      name of a row in materials.csv
-    n_modes       number of elastic modes to compute
-    n_rigid       number of rigid modes (6 for a free solid)
-    maxh          largest allowed element size 
-    strike_point  strike point of impact (snapped to the nearest surface vertex)
-    direction     strike direction
-    radius        wodth of strike impact
-    tau           strike contact time
-    F0            strike force amplitude 
-    mic           microphone position 
-    duration      length of the sound
+def load_geometry(shape):
     """
+    Loads a STEP file
 
-    """-----------------------------------STEP-Impot-------------------------------------"""
+    Parameters
+    -----------
+    shape: str
+        File name of the STEP file
 
+    Returns
+    --------
+    solid: netgen.occ.TopoDS_Shape
+        The geometry scaled to meters
+    centre: ndarray, spahe(3,) 
+        Centre of solid's bounding box
+    size: float 
+        Longest side of the bounding box
+    """
     path = Path(__file__).parent / "geometries" / shape  #since everything lives under the .../assignment directory
                                                               #this is hte easiest way to call the different geometries
 
@@ -50,25 +40,65 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
 
     centre = (lo + hi)/2    #center of the bounding box
     size = (hi - lo).max()  #the longest side of the bounding box
-       
+    return solid, centre, size
 
-    """---------------Mesh---------------"""
 
+def make_mesh(solid, maxh, size):
+    """
+    Meshes the solid
+
+    Parameters
+    ----------
+    solid: netgen.occ.TopoDS_Shape
+        The solid's geometry
+    maxh: float
+        The biggest allowed size of an eement of the mesh
+    size: float
+        Longest side of the bounding box
+
+    Returns
+    -------
+    mesh: ngsolve.Mesh
+        Thetrahedral mesh of the solid
+    maxh: float
+        The biggest allowed size of an eement of the mesh
+    """
     if maxh is None:  
         maxh = size / 10  #default maxh size if given no input   
     curve = 2
     mesh = ng.Mesh(OCCGeometry(solid).GenerateMesh(maxh=maxh))
     mesh.Curve(curve)
+    return mesh, maxh
 
 
-    """---------------------------------MATERIALS-Import---------------------------------"""
+def load_material(material):
+    """
+    Laods the solid's material from a csv file.
+
+    Parameters
+    -----------
+    material: str
+        The name of the material on the csv file
     
+    Returns
+    -------
+    E: float
+        Young's modulus
+    nu: float
+        Poisson's ratio
+    rho: float
+        DEnsity
+    eta: float 
+        Loss factor
+    mu: float
+        Second Lame's parameter
+    lam: float
+        First Lame's parameter
+    """
     with open(Path(__file__).parent / "materials.csv") as f:
         MATERIALS = {row["name"]: row for row in csv.DictReader(f)}
 
-    mat = MATERIALS[material]    
-    
-    """--------Material-Properties--------"""
+    mat = MATERIALS[material]
 
     E = float(mat["E"]) 
     nu = float(mat["nu"])
@@ -78,35 +108,85 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
 
     #Secons and first Lame parameters respectively
     mu =  E / (2 * (1 + nu))
-    lam = E * nu / ((1 + nu) * (1 - 2 * nu))    
+    lam = E * nu / ((1 + nu) * (1 - 2 * nu))        
+    return(E, nu, rho, eta, mu, lam)
 
 
-    """----------------------Initializig-of-remaining-Nones---------------------------"""
+def shifted_solver(K, M, sigma): 
+    """
+    Factorise K - sigma*M once and return a function that solves with it.
 
-    if radius is None:   #small but spanning some elements 
-        radius = max(size / 20, maxh)
+    The shifted matrix is symmetric positive definite for sigma < 0 so it is factorised 
+    with a sparse Cholesky decomposition (PARDISO, mtype=2). Only its upper triangle is
+    passed, as PARDISO expects for symmetric matrices.
 
-    if mic is None:   #if None, around 3,5 sizes away, multiplied by a random direction to 
-                      #sidestep symmetry axes, which in testing sound off because of some 
-                      #modes canceling out on symmetric solids
-        rnd = np.array([np.sqrt(2), np.sqrt(3), 1.0])  #the random direction
-        rnd = rnd / np.linalg.norm(rnd)  #normalized to not interfere with distance
-        mic = centre + 3.5 * size * rnd
+    Parameters
+    ----------
+    K: scipy.sparse.csr_matrix, shape (ndof, ndof)
+        Stiffnes matrix
+    M: scipy.sparse.csr_matrix, shape (ndof, ndof)
+        Mass matrix
+    sigma: float
+        Shift, slightly below zero
+
+    Returns
+    -------
+    solve: callable
+        solve(b) returns x with (K - sigma*M) x = b, reusing the factorisation.
+        Used as the shift-invert operator for eigsh.
+    """
+    shifted = (K - sigma * M).tocsr()
+
+    upper = sp.triu(shifted, format="csr")
+    solver = pypardiso.PyPardisoSolver(mtype=2)
+    solver.factorize(upper)
+
+    def solve(b):
+        return solver.solve(upper, b)
+    return solve
 
 
-    """----------------------------Finite elements method------------------------------"""
-    """Assembles the mass (M) and stifness (K) matrices from their weak forms. 
-        Solves the generalized eigenvalue problem Kd=λMd using Shift inverse Lanczos
-        around σ<0, slightly below zero and Cholesky factorization of K-σM. 
-        Every pair of eigenvalue and eignvector is a mode of the solid, the 
-        eigenvalue describing its frequency and the eigenvector it's shape. Drops the 
-        first 6 rigid modes, as they are caused from the rigid motions of the solid,
-        and have close to 0 elastic forces."""
+def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
+    """
+    Compute the lowest vibration modes of the solid.
+
+    Assemblles the mass and stiffnes matrices with the P2 elements, solves the generalized 
+    eigenproblem with shift0invert Lanczos, sort the modes, dropes the n_rigid rigid modes and 
+    normalizes the such as (d^T)*M*d=1.
+
+    Parameters
+    ----------
+    mesh: ngsolve.Mesh
+        Thetraaahedral mesh of the solid
+    mu: float
+        Second Lame's parameter
+    lam: float
+        First Lame's parameter
+    rho: float
+        Density
+    n_modes: int
+        Number of elastic modes to be kept
+    n_rigid: int
+        Number of rigid modes to be dropped
+
+    Returns
+    -------
+    fes: ngsolve.VectorH1
+        The second order finite elements space  
+    freqs: ndarray, shape (n_modes,)
+        Elastic mode's frequencies in increasing order
+    vecs: ndarray, shape (ndof, n_modes)
+        M-normalised mode shapes
+    rigid: ndarray, shape (n_rigid,)
+        Frequencies of the dropped rigid modes. Kept as a check
+        as they should be close to 0.
+
+    """
 
     #The Finite Elements Space of polynomial order 2 (P2 elements)
     fes = ng.VectorH1(mesh, order=2)
 
-    #2 tests functions on the fes
+    #Trial and test functions
     u, v = fes.TnT()
 
     def strain(u):
@@ -133,16 +213,6 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
 
     shift_hz=20.0
     sigma = -(2 * np.pi * shift_hz) ** 2 
-    def shifted_solver(K, M, sigma): 
-        shifted = (K - sigma * M).tocsr()
-
-        upper = sp.triu(shifted, format="csr")
-        solver = pypardiso.PyPardisoSolver(mtype=2)
-        solver.factorize(upper)
-
-        def solve(b):
-            return solver.solve(upper, b)
-        return solve
 
     solve_shifted = shifted_solver(K, M, sigma)
     shifted_inverse = LinearOperator(K.shape, matvec=solve_shifted, dtype=float)
@@ -153,16 +223,45 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
 
     for k in range(vecs.shape[1]):
         d = vecs[:, k]
-        vecs[:, k] = d / np.sqrt(d @ (M @ d))
+        vecs[:, k] = d / np.sqrt(d @ (M @ d)) 
 
     freqs = np.sqrt(np.abs(omega2)) / (2 * np.pi)
     rigid = freqs[:n_rigid]
     freqs = freqs[n_rigid:]
     vecs = vecs[:, n_rigid:]
+    return(fes, freqs, vecs, rigid)
 
-    """---------------------------------Surface-------------------------------------"""
-    """Extracts the surface points and their weighted normals and the surface triangles."""
 
+def extract_surface(mesh, fes, vecs):
+    """
+    Exctracts the boundary surface and the mode shapes on it.
+    Surface triangles are renumbered to use only surface vertices and oriented
+    such as every normal points outwards. 
+
+    Parameters
+    -----------
+    mesh: ngsolve.Mesh
+        Thetraaahedral mesh of the solid
+    fes: ngsolve.VectorH1
+        The second order finite elements space 
+    vecs: ndarray, shape (ndof, n_modes)
+        M-normalised mode shapes
+
+    Returns
+    -------
+    points : ndarray, shape (n_points, 3)
+        Coordinates of the surface vertices
+    tris: ndarray, shape (n_tris, 3)
+        Surface triangles as row indices into points
+    point_normals: ndarray, shape(n_points, 3)
+        Outward unit normals at each surface vertex
+    areas: ndarray, shape (n_tris, )
+        Area of each surface triangle
+    vertex_ids: ndarray, shape (n_points, )
+        Mesh vertex number of each point
+    D: ndarray, shape (n_modes, n_points, 3)
+        Displacment of each surface vertex for every mode 
+    """
     #v.point is the vertex coordinates (x, y, z), while v.nr is the vertex number (index) in the mesh
     all_points = np.array([v.point for v in mesh.vertices], dtype=float)
 
@@ -216,14 +315,47 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     D = np.empty((vecs.shape[1], len(points), 3)) 
     for c in range(3):
         D[:, :, c] = vecs[c * n + vertex_ids, :].T  
+    return(points, tris, point_normals, areas, vertex_ids, D)   
 
-    """---------------------------------Strike---------------------------------------------"""
-    """ Models the strike of a hammer on the solid as a force with amplitude F0, 
-        on space as a smooth gaussian centered on the contact point over the solid
-        and on time as a half sine pulse.
-        Each mode is modeled as an indepedent oscillator, and their response to 
-        the strike is calculated with the use of Duhamel's integral."""
 
+def strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius):
+    """
+    Builds the spatial force of the hammer's impact on the solid.
+    The strike point is snapped into the nearest surface vertex. THe foce is modeled as a Gaussian volume density
+    around the snapped vertex, normalised totaling 1N.
+
+    Parameters
+    ----------
+    mesh: ngsolve.Mesh
+        Thetraaahedral mesh of the solid
+    fes: ngsolve.VectorH1
+        The second order finite elements space
+    vecs: ndarray, shape (ndof, n_modes)
+        M-normalised mode shapes
+    points : ndarray, shape (n_points, 3)
+        Coordinates of the surface vertices 
+    point_normals: ndarray, shape(n_points, 3)
+        Outward unit normals at each surface vertex
+    strike_point: array_like, shape(3, ), or None
+        The strike point
+    direction: array_like, shape(3, ), or None 
+        The strike's direction
+    radius: float
+        Width of the Gaussian patch, ie the radius of the hammer
+
+    Returns
+    -------
+    i: int
+        Index of the struck surface vertex
+    d: ndarray, shape (3, )
+        Unit strike direction
+    F: ndarray, shape (ndof, )
+        Load vector of the 1N force
+    b: ndarray, shape (n_modes, )
+        Modal forces b_k = (d_k^T)*F, ie how strongly the strike excites each mode
+    density: ngsolve.CoefficientFunction
+        Force density of the 1N strike
+    """
     if strike_point is None: #LETS GO GAMBLING, LETS GO GAMBLING !!!!!
         rng = np.random.default_rng()
         roulette = rng.integers(len(points))
@@ -251,9 +383,43 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     F = lf.vec.FV().NumPy().copy() #translates to NumPy
 
     b = vecs.T @ F #models how much the strike exites each mode
+    density = gauss/total
+    return(i,d,F,b,density)
 
-    """----Modal Response----"""
 
+def modal_response(freqs, eta, b, tau, F0, duration):
+    """
+    Response of every mode to the strike, sampled for audio.
+    Each mode is modeled as an indepedent oscillator, and is solved exactly using Duhamel's integral.
+
+    Parameters
+    ----------
+    freqs: ndarray, shape (n_modes,)
+        Elastic mode's frequencies in increasing order
+    eta: float 
+        Loss factor
+    b: ndarray, shape (n_modes, )
+        Modal forces b_k = (d_k^T)*F, ie how strongly the strike excites each mode
+    tau: float
+        Contact time of the strike
+    F0: float
+        Peak force of the strike
+    duration: float
+        Length of the signal
+
+    Returns
+    -------
+    fs: int
+        Sampling rate, 44100 Hz
+    t: ndarray, shape (n_samples, )
+        Sample times, 0 to duration in steps oof 1/fs.
+    s: ndarray, shape (400, )
+        Fine time grid over the contact.
+    pulse_s: ndarray, shape (400, )
+        The force pulse on the "s" grid.
+    qdd: ndarray, shape (n_modes, n_samples)
+        Modal accelerations at the sample times.
+    """
     #per mode constants
     zeta = eta / 2 #the damping
     w = 2 * np.pi * freqs #angular frequencies
@@ -266,13 +432,13 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     t = np.arange(int(duration * fs)) / fs #44100 sapmles per second, evenly space across the duration
 
     s = np.linspace(0.0, tau, 400) #discretization of contact time
-    pulse_s = F0 * np.sin(np.pi * s / tau) #contact time modeled as a half sine pulse
-    pulse_t = np.where(t <= tau, F0 * np.sin(np.pi * t / tau), 0.0) #duuring the contact the pulse forllows the
-                            #half sine model, after it there is no pulse
+    pulse_s = F0 * np.sin(np.pi * s / tau) #force modeled as a half sine pulse
+    pulse_t = np.where(t <= tau, F0 * np.sin(np.pi * t / tau), 0.0) #duuring the contact the pulse is modeled
+                            #as a half sine, after it there is no force
 
     #the responce of each mode at every sampling time
-    q   = np.zeros((len(freqs), len(t)))
-    qd  = np.zeros((len(freqs), len(t)))
+    # q   = np.zeros((len(freqs), len(t))) #they are not used anywhere else on thir own right now and are huge in memory
+    # qd  = np.zeros((len(freqs), len(t))) #so they are not needed to be kept, only to calculate qdd
     qdd = np.zeros((len(freqs), len(t)))
     for k in range(len(freqs)):
         # Integral on the contact time of the pulse times e^{-λs}, calculated with the trapeziod rule
@@ -284,18 +450,41 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
         S = np.interp(t, s, S_tau.real) + 1j * np.interp(t, s, S_tau.imag)
 
         expo = np.exp(lamda[k] * t) * S  # e^(lamda t) S(t)
-        q[k]   = b[k] / wd[k] * expo.imag  # amplitude --> q  = b/wd * Im(e^(lamda t) S)
-        qd[k]  = b[k] / wd[k] * (lamda[k] * expo).imag  # velocity --> q' = b/wd * Im(lamda e^(lamda t) S)
-        qdd[k] = b[k] * pulse_t - 2 * zeta * w[k] * qd[k] - w[k]**2 * q[k]  # acceleration from -->
-                                                                                #--> q'' = b F0 g(t) - 2 zeta w q' - w^2 q
+        q_k   = b[k] / wd[k] * expo.imag  # amplitude --> q  = b/wd * Im(e^(lamda t) S)
+        qd_k  = b[k] / wd[k] * (lamda[k] * expo).imag  # velocity --> q' = b/wd * Im(lamda e^(lamda t) S)
+        qdd[k] = b[k] * pulse_t - 2 * zeta * w[k] * qd_k - w[k]**2 * q_k  # acceleration from -->
+                                                        #--> q'' = b*F0*g(t) - 2*zeta*w*q' - w^2*q
+    return(fs, t, s, pulse_s, qdd)
 
 
-    """---------------------------------Sound-----------------------------------------"""
-    """Calculates the radiation weight of each mode on the microphone. THe sound is 
-    produced by the acceleration of the surface. Considering each patch on the
-    surface as radiating alone, the total pressure on the microphone is the
-    integral over the surface, summed over every mode."""
+def radiation_weights(mesh, fes, vecs, freqs, mic, fs): 
+    """
+    Pressure at the microphone.
+    How strongly each mode radiates to the microphone.
+    Each surface patch is treated as a point source.
 
+    Parameters
+    ----------
+    mesh: ngsolve.Mesh
+        Thetrahedral mesh of the solid
+    fes: ngsolve.VectorH1
+        The second order finite elements space
+    vecs: ndarray, shape (ndof, n_modes)
+        M-normalised mode shapes
+    freqs: ndarray, shape (n_modes,)
+        Elastic mode's frequencies in increasing order
+    mic: array_like, shape (3, )
+        Microphone's position. 
+        Default: 3.5*size away from the centre of the bounding box,
+        along a slanded direction (√2, √3, 1) to stay off the solid's symmetry planes.
+    fs: int
+        Sampling rate, 44100 Hz
+
+    Returns
+    -------
+    W: ndarray, shape (n_modes, )
+        Pressure at the microphone for each mode.
+    """    
     rho_air = 1.21      # kg/m³
     c_air = 343.0       # m/s
 
@@ -305,158 +494,118 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     dist_mic = ng.sqrt((ng.x - mic[0]) ** 2 + (ng.y - mic[1]) ** 2 + (ng.z - mic[2]) ** 2)  #distance from the microphone 
                                                                                             #as ngsolve function
     """Radiation Weights"""
-    W = np.empty(len(freqs))
+    W = np.zeros(len(freqs))
     for k, f in enumerate(freqs):
-        mode_k = vecs[:, k]
-        coefficients[:] = mode_k      #loads moad's k coefficients into grid_func
-        dot = ng.InnerProduct(grid_func, normal_p)    #motion along the normal
-        kr = 2 * np.pi * f / c_air * dist_mic  #the phase delay, as an ngsolve function
-        real = ng.Integrate(dot * ng.cos(kr) / dist_mic, mesh, ng.BND, order=8)
-        imag = ng.Integrate(dot * ng.sin(kr) / dist_mic, mesh, ng.BND, order=8)
-        W[k] = rho_air / (4 * np.pi) * np.hypot(real, imag) #how strongly mode k reaches the microphone
+        if f < 0.45*fs: #audible frequencies
+            mode_k = vecs[:, k]
+            coefficients[:] = mode_k      #loads moad's k coefficients into grid_func
+            dot = ng.InnerProduct(grid_func, normal_p)    #motion along the normal
+            kr = 2 * np.pi * f / c_air * dist_mic  #the phase delay, as an ngsolve function
+            real = ng.Integrate(dot * ng.cos(kr) / dist_mic, mesh, ng.BND, order=8)
+            imag = ng.Integrate(dot * ng.sin(kr) / dist_mic, mesh, ng.BND, order=8)
+            W[k] = rho_air / (4 * np.pi) * np.hypot(real, imag) #how strongly mode k reaches the microphone
 
-    """Sound"""
+
+    return W
 
 
-    #same sampling as in strike for teh same duration, (the "t")
+def total_pressure(W, qdd, freqs, fs, t):
+    """
+    Sound's pressure at the microphone, calcculated form the sum  of all mode's contributions
+    for the audible modes(the ones with frequencies below 0.45*fs)
+
+    Parameters
+    ----------
+    W:
+    qdd: ndarray, shape (n_modes, n_samples)
+        Modal accelerations at the sample times.
+    freqs: ndarray, shape (n_modes,)
+        Elastic mode's frequencies in increasing order
+    fs: int
+        Sampling rate, 44100 Hz
+    t: ndarray, shape (n_samples, )
+        Sample times, 0 to duration in steps oof 1/fs.
+
+    Returns
+    -------
+    pressure: ndarray, shape (n_samples, )
+        Sound's pressure at the microphone.
+    """
+    #one value per sample time t (the 44.1 kHz grid from modal_response)
     pressure = np.zeros_like(t) #the total pressure at each sample point
     for k in range(len(freqs)):
         if freqs[k] < 0.45 * fs:  #with 44100 sample per second, the biggest frequency that can be represented
                 #is half of that (22050). 0,45*fs instead of 0,5*fs for safety
             #Also the human hearing limit is around 20kHz, so no reason to calculate above that
             pressure += W[k] * qdd[k]   # W[k]*qdd[k] --> mode k’s contribution to the pressure at the mic
-                                    #Adds them up for every mode at every sampling time
-
-    """-------------------Plots----------------"""
-
-
-    #The graph looked jagged because the 44100 per seconnd sampling poitns were too little for the first 10 periods
-    #of the lowest mode: about 10/5000 = 2 ms in total. Now it uses a new q for the specified time frame.
-    #damping_boost added for animation purposes
-    def q_probe(times, damping_boost=1.0):
-        z = zeta * damping_boost  #damping boosted
-        wd_b = w * np.sqrt(1 - z**2) #new w_d
-        lamda_b = -z * w + 1j * wd_b #new lamda
-        
-        q_out = np.zeros((len(freqs), len(times)))
-        
-        for k in range(len(freqs)):
-            S_tau = cumulative_trapezoid(pulse_s * np.exp(-lamda_b[k] * s), s, initial=0)
-            S = np.interp(times, s, S_tau.real) + 1j * np.interp(times, s, S_tau.imag)
-            E = np.exp(lamda_b[k] * times) * S 
-            q_out[k]   = b[k] / wd_b[k] * E.imag 
-        return q_out
+                                    #Adds them up for every mode at every sampling time]
+    return pressure
 
 
-    def probe_plot(periods = 10):
-        t_fine = np.linspace(0, periods / freqs [0], 4000)     #4000 sampling points in the 'periods' periods time
-        q_out = q_probe(t_fine)
-
-        #motion of the strike point along the strike direction, all modes together
-        probe_modes = D[:, i, :] @ d      #how much each mode moves the strike point along d
-        u_probe = probe_modes @ q_out    #sum over modes of probe_modes[k] * q_out[k]
-        
-        fig, ax = plt.subplots(figsize=(11, 3))
-        ax.plot(t_fine * 1e3, u_probe * 1e6, lw=0.8)
-        ax.set(xlabel="t [ms]", ylabel="displacement [μm]",
-            title="motion at the strike point")
-        fig.tight_layout()
-        plt.show()
-
-    """--------------ngsolve-widgets----------"""
-
-    #settings for the webgui
-    look = {                              
-        "Colormap": {"ncolors": 64}, # smooth gradient
-        "Objects": {"Wireframe": True, "Edges": False, "Axes": False},  #no weird initial lines
-        "subdivision": 3,  # smoother curved surfaces
-    }
-
-
-    #animation of mode k
-    def animate_mode(k, exaggeration=0.1, n_frames=40):
-        biggest = np.linalg.norm(D[k], axis=-1).max()   #norm of the displacmetns (takes the max)
-        scale = exaggeration * size / biggest     #scale is porpotional to the biggest displacment
-
-        frames = ng.GridFunction(fes, multidim=0)  #builds something like a flpibook
-        frame = ng.GridFunction(fes)  #every frame of it
-        for j in range(n_frames):
-            swing = np.cos(2 * np.pi * j / n_frames) #the oscillation, the time part of the mode's movement 
-                                                    #slowed down (noone can see 5000hz swings), without damping
-            frame.vec.FV().NumPy()[:] = swing * vecs[:, k] * scale #loads the moad into the frame
-            frames.AddMultiDimComponent(frame.vec) #copies it into the flipbook
-
-        Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
-            autoscale=False, min=0, max=exaggeration * size, settings = look)
-
-
-    #experiment with the strike vector as well
-
-    hit = points[i]   # the struck surface vertex i
-    arrow_start = hit - 0.2 * size * d    # 20 % of the size away, outside the sphere
-
-    strike_dot = {"type": "points", "position": list(hit), "size": 15,
-                                "color": "black", "name": "strike point"}     #strike point
-    strike_line = {"type": "lines", "position": list(arrow_start) + list(hit),
-                                "color": "black", "name": "strike direction"}   #strike direction
-
-
-    def animate_strike_mode(k, exaggeration=0.1, n_frames=20):
-        biggest = np.linalg.norm(D[k], axis=-1).max()    
-        scale = exaggeration * size / biggest       
-
-        frames = ng.GridFunction(fes, multidim=0)
-        frame = ng.GridFunction(fes)
-        for j in range(n_frames):
-            swing = np.cos(2 * np.pi * j / n_frames)
-            frame.vec.FV().NumPy()[:] = swing * vecs[:, k] * scale
-            frames.AddMultiDimComponent(frame.vec)
-
-        Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
-            autoscale=False, min=0, max=exaggeration * size, settings = look, objects=[strike_dot, strike_line])
-
-
-
-    #the full movement
-
-    def animation_full(duration = 2e-3, n_frames = 60, exaggeration = 0.05):
-        times = np.linspace(0, duration, n_frames)  #same idea as the refined graph for the use of q_probe
-        U = vecs @ q_probe(times)
-        scale = exaggeration * size / np.abs(U).max() #largest single displacement value, over all unknowns and frames
-
-        frames = ng.GridFunction(fes, multidim=0)
-        frame = ng.GridFunction(fes)
-
-        for j in range (n_frames):
-            frame.vec.FV().NumPy()[:] = U[:, j] * scale  
-            frames.AddMultiDimComponent(frame.vec)
-
-        Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
-            autoscale=False, min=0, max=exaggeration * size, settings=look,
-            objects=[strike_dot, strike_line])  
-
-
-    def animation_full_damped(duration = 2e-3, n_frames = 60, exaggeration = 0.05, fade=0.001):
-        w0 = 2 * np.pi * freqs[0]                            
-        damping_boost = np.log(1 / fade) / (zeta * w0 * duration) #The modes fade on a factor of e^(-ζωt) wothout the damping boost
-                #e^(-(db)*ζωt) with it. fade --> target energy of the motion after the "duration". Solving the equatio
-                #e^(-(db)*ζωt) = fade gives the target damping boost
-
-        times = np.linspace(0, duration, n_frames)  #same idea as the refined graph for the use of q_probe
-        U = vecs @ q_probe(times, damping_boost)
-        scale = exaggeration * size / np.abs(U).max() #largest single displacement value, over all unknowns and frames
-
-        frames = ng.GridFunction(fes, multidim=0)
-        frame = ng.GridFunction(fes)
-
-        for j in range (n_frames):
-            frame.vec.FV().NumPy()[:] = U[:, j] * scale  
-            frames.AddMultiDimComponent(frame.vec)
-
-        Draw(frames, mesh, deformation=True, animate=True, interpolate_multidim=True,
-            autoscale=False, min=0, max=exaggeration * size, settings=look,
-            objects=[strike_dot, strike_line])    
-
-    return SimpleNamespace(**locals())     
+def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point=None,
+         radius=None, tau=1.0e-4, F0=100.0, direction=None, mic=None, duration=3.0, viewer=None):
+    """
+    Runs the whole pipeline:
     
-       
+    Loads a STEP file and the material -> mesh -> computes the modes -> extracts the surface ->
+    ->builds the strike -> computes each mode's response and  its radiation to the mic.
+
+    Parameters
+    ----------
+    shape: str
+        File name of the STEP file
+    material: str
+        The name of the material on the csv file
+    maxh: float
+        The biggest allowed size of an eement of the mesh
+        Default: size/10
+    n_modes: int
+        Number of elastic modes to be kept
+    n_rigid: int
+        Number of rigid modes to be dropped
+    strike_point: array_like, shape(3, ), or None
+        The strike point
+    radius: float
+        Width of the Gaussian patch, ie the radius of the hammer
+        Default: max(size/20, maxh)
+    tau: float
+        Contact time of the strike
+    F0: float
+        Peak force of the strike
+    direction: array_like, shape(3, ), or None 
+        The strike's direction
+    mic: array_like, shape (3, )
+        Microphone's position
+        Default: 
+    duration: float
+        Length of the signal
+    viewer: str
+        Deafult viewer option
+        Default: webgui
+
+    Returns
+    -------
+    res: SimpleNamespace
+        Every variable of the run
+    """
+    if viewer is None:
+        viewer = "webgui"    
+    if viewer not in ("k3d", "webgui"):
+        raise ValueError(f"invalid viewer option")
+    E, nu, rho, eta, mu, lam = load_material(material)
+    solid, centre, size = load_geometry(shape)
+    mesh, maxh = make_mesh(solid, maxh, size)
+
+    if radius is None:
+        radius = max(size / 20, maxh)
+    if mic is None:
+        rnd = np.array([np.sqrt(2), np.sqrt(3), 1.0])
+        mic = centre + 3.5 * size * rnd / np.linalg.norm(rnd)
+
+    fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid)
+    points, tris, point_normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
+    i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)
+    fs, t, s, pulse_s, qdd = modal_response(freqs, eta, b, tau, F0, duration)
+    W = radiation_weights(mesh, fes, vecs, freqs, mic, fs)
+    pressure = total_pressure(W, qdd, freqs, fs, t)
+    return SimpleNamespace(**locals())
