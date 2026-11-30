@@ -8,7 +8,8 @@ from scipy.integrate import cumulative_trapezoid
 import csv
 from pathlib import Path
 from types import SimpleNamespace
-
+from checks import (check_geometry, check_material, check_material_values, check_inputs,
+                    check_rigid, check_strike, check_mic, check_sound)
 
 
 def load_geometry(shape):
@@ -28,9 +29,11 @@ def load_geometry(shape):
         Centre of solid's bounding box
     size: float 
         Longest side of the bounding box
-    """
+    """         
     path = Path(__file__).parent / "geometries" / shape  #since everything lives under the .../assignment directory
                                                               #this is hte easiest way to call the different geometries
+    #checks if the file path exists                                                         
+    check_geometry(path)
 
     solid = OCCGeometry(str(path)).shape
     solid = solid.Scale(Pnt(0, 0, 0), 1e-3) #step files use mm, thus the conversion
@@ -98,6 +101,8 @@ def load_material(material):
     with open(Path(__file__).parent / "materials.csv") as f:
         MATERIALS = {row["name"]: row for row in csv.DictReader(f)}
 
+    #checks if the material exists
+    material_check(material, MATERIALS)
     mat = MATERIALS[material]
 
     E = float(mat["E"]) 
@@ -105,6 +110,9 @@ def load_material(material):
     rho = float(mat["rho"])  
     eta = float(mat["eta"])
     source = mat["source"]
+
+    #checks if the material's values make physical sense
+    check_material_values(material, E, nu, rho, eta)
 
     #Secons and first Lame parameters respectively
     mu =  E / (2 * (1 + nu))
@@ -136,10 +144,11 @@ def shifted_solver(K, M, sigma):
         Used as the shift-invert operator for eigsh.
     """
     shifted = (K - sigma * M).tocsr()
+    solver = pypardiso.PyPardisoSolver(mtype=2)
 
     upper = sp.triu(shifted, format="csr")
-    solver = pypardiso.PyPardisoSolver(mtype=2)
-    solver.factorize(upper)
+
+    solver.factorize(upper)   
 
     def solve(b):
         return solver.solve(upper, b)
@@ -210,11 +219,11 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
     K_ng = stiffness.mat #as ngsolve matrix
     K = sp.csr_matrix(K_ng.CSR(), shape=(K_ng.height, K_ng.width), copy=True) #as a scipy sparse matrix
 
-
     shift_hz=20.0
     sigma = -(2 * np.pi * shift_hz) ** 2 
 
     solve_shifted = shifted_solver(K, M, sigma)
+
     shifted_inverse = LinearOperator(K.shape, matvec=solve_shifted, dtype=float)
     omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse)
     del solve_shifted, shifted_inverse #huge space in RAM, in the GBs order    
@@ -459,7 +468,7 @@ def modal_response(freqs, eta, b, tau, F0, duration):
 
 def radiation_weights(mesh, fes, vecs, freqs, mic, fs): 
     """
-    Pressure at the microphone.
+    Pressure per unit modal acceleration at the microphone.
     How strongly each mode radiates to the microphone.
     Each surface patch is treated as a point source.
 
@@ -475,15 +484,13 @@ def radiation_weights(mesh, fes, vecs, freqs, mic, fs):
         Elastic mode's frequencies in increasing order
     mic: array_like, shape (3, )
         Microphone's position. 
-        Default: 3.5*size away from the centre of the bounding box,
-        along a slanded direction (√2, √3, 1) to stay off the solid's symmetry planes.
     fs: int
         Sampling rate, 44100 Hz
 
     Returns
     -------
     W: ndarray, shape (n_modes, )
-        Pressure at the microphone for each mode.
+        Pressure at the microphone per unit modal acceleration of each mode
     """    
     rho_air = 1.21      # kg/m³
     c_air = 343.0       # m/s
@@ -516,7 +523,8 @@ def total_pressure(W, qdd, freqs, fs, t):
 
     Parameters
     ----------
-    W:
+    W: ndarray, shape (n_modes, )
+        Radiation weights: pressure at the microphone per unit modal acceleration of each mode
     qdd: ndarray, shape (n_modes, n_samples)
         Modal accelerations at the sample times.
     freqs: ndarray, shape (n_modes,)
@@ -575,8 +583,9 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     direction: array_like, shape(3, ), or None 
         The strike's direction
     mic: array_like, shape (3, )
-        Microphone's position
-        Default: 
+        Microphone's position. 
+        Default: 3.5*size away from the centre of the bounding box,
+        along a slanded direction (√2, √3, 1) to stay off the solid's symmetry planes.
     duration: float
         Length of the signal
     viewer: str
@@ -590,10 +599,14 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     """
     if viewer is None:
         viewer = "webgui"    
-    if viewer not in ("k3d", "webgui"):
-        raise ValueError(f"invalid viewer option")
+
+    #checks the case's arguments
+    check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, 
+                F0, duration, strike_point, direction, mic)    
+
     E, nu, rho, eta, mu, lam = load_material(material)
     solid, centre, size = load_geometry(shape)
+
     mesh, maxh = make_mesh(solid, maxh, size)
 
     if radius is None:
@@ -601,11 +614,16 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     if mic is None:
         rnd = np.array([np.sqrt(2), np.sqrt(3), 1.0])
         mic = centre + 3.5 * size * rnd / np.linalg.norm(rnd)
+    check_mic(mic, centre, size) #checks if hte mic is inside the solid's boudnding box
 
     fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid)
+    check_rigid(rigid, freqs) #checks if the droped rigid modes are close to 0Hz
     points, tris, point_normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
     i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)
+    check_strike(points, i, strike_point, radius, maxh, size) #checks the strike
     fs, t, s, pulse_s, qdd = modal_response(freqs, eta, b, tau, F0, duration)
     W = radiation_weights(mesh, fes, vecs, freqs, mic, fs)
     pressure = total_pressure(W, qdd, freqs, fs, t)
+    check_sound(pressure, freqs, fs) #checks the sound
+
     return SimpleNamespace(**locals())
