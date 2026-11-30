@@ -6,6 +6,7 @@ import ipywidgets as widgets
 from IPython.display import display, Audio
 from scipy.integrate import cumulative_trapezoid
 import matplotlib.pyplot as plt
+from main import strike_again
 
 #settings for the webgui
 look = {                              
@@ -445,6 +446,7 @@ def motion_animated(res, t_window, n_frames=60, fade=None, exaggeration=0.1,
 
 """viewer option"""
 
+
 def show_mode(res, k, exaggeration=0.1, n_frames=32, viewer=None):
     """Animate mode k of the solid"""
     viewer = viewer or res.viewer  #use the viewer chosen on case, except if explicitly asked for a viewer
@@ -462,6 +464,47 @@ def show_motion(res, duration=2e-3, n_frames=60, exaggeration=0.05, fade=None, v
     else:
         animation_full(res, duration=duration, n_frames=n_frames, exaggeration=exaggeration, fade=fade)
 
+
+
+"""Strike picker widget"""
+
+
+def pick_strike(res):
+    points, triangles, size = surface(res)
+    plot = k3d.plot(grid_visible=False, axes_helper=0, background_color=BACKGROUND, menu_visibility=False,
+                         height=500)
+    solid_mesh = k3d.mesh(points, triangles, color=0x00FF00)
+    plot += solid_mesh #the solid mesh
+    plot += k3d.mesh(points, triangles, wireframe=True, color=0x000000) #the mesh lines
+    dot, lines = k3d_strike(res) #the original strike
+    plot += dot
+    plot += lines
+
+    picking = widgets.ToggleButton(value=True, description="pick", layout=widgets.Layout(width="auto")) #the pick, view toggle
+    sound_box = widgets.Output() #the soundbox
+
+    def set_mode(change):
+        if change["new"]: #True when pressed, False when not
+            plot.mode = "callback"
+        else:
+            plot.mode = "view"
+
+    picking.observe(set_mode, "value") #observes if the pick button is pressed
+    plot.mode = "callback" #the button starts pressed
+
+    def on_click(params): #what happens on click
+        new = strike_again(res, strike_point=params["position"]) #the new strike at the clicked point
+
+        new_dot, new_lines = k3d_strike(new) #new stike dot and lines
+        dot.positions = new_dot.positions
+        lines.vertices = new_lines.vertices
+
+        sound_box.clear_output() #clears the old soundbox output
+        with sound_box: 
+            display((Audio(new.pressure, rate=new.fs, autoplay=True))) #new sound_box output
+
+    solid_mesh.click_callback = on_click #when solid_mesh is clicked, call on_click
+    side_by_side(plot, [picking, sound_box])
 
 
 

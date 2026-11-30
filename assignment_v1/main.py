@@ -201,7 +201,7 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
     #The Finite Elements Space of polynomial order 2 (P2 elements)
     fes = ng.VectorH1(mesh, order=2)
 
-    check_n_modes(n_modes, n_rigid, fed.ndof) #checks that n_modes+n_rigid<unknowns
+    check_n_modes(n_modes, n_rigid, fes.ndof) #checks that n_modes+n_rigid<unknowns
 
     #Trial and test functions
     u, v = fes.TnT()
@@ -636,3 +636,55 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     check_sound(pressure, W, freqs, fs) #checks the sound
 
     return SimpleNamespace(**locals())
+
+
+def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, F0=None):
+    """
+    Strike the same solid again without recomputing the modes, the surface or the radiation.
+    None arguments keep the values of res.
+    Returns a new result, res itself isn't changed.
+
+    Parameters
+    ----------
+    res: SimpleNamespace
+        Evything a case computes
+    strike_point: array_like, shape(3, ), or None
+        The strike point
+    direction: array_like, shape(3, ), or None 
+        The strike's direction  
+    tau: float
+        Contact time of the strike
+    F0: float
+        Peak force of the strike
+
+    Returns
+    -------
+    new: SimpleNamespace      
+    """
+    if radius is None:
+        radius = res.radius
+    if tau is None:
+        tau = res.tau
+    if F0 is None:
+        F0 = res.F0
+
+    check_inputs(res.viewer, res.maxh, len(res.freqs), res.n_rigid, radius, tau, F0,
+                res.duration, strike_point, direction, res.mic) #checks the inputs
+
+    i, d, F, b, density = strike_force(res.mesh, res.fes, res.vecs, res.points, res.point_normals,
+                                       strike_point, direction, radius)
+    check_strike(res.points, i, strike_point, radius, res.maxh, res.size, d, res.point_normals) #checks the strike
+    fs, t, s, pulse_s, qdd = modal_response(res.freqs, res.eta, b, tau, F0, res.duration)
+    pressure = total_pressure(res.W, qdd, res.freqs, fs, t)
+
+    new = SimpleNamespace(**vars(res)) #a copy of res
+
+    #.__dict__.update updates only the chosen entries in the new one
+    new.__dict__.update(strike_point=strike_point, direction=direction, radius=radius, tau=tau, F0=F0, i=i, d=d, F=F, 
+                        b=b, density=density, fs=fs, t=t, s=s, pulse_s=pulse_s, qdd=qdd, pressure=pressure)    
+    check_sound(pressure, res.W, res.freqs, fs)
+    return new    
+
+
+
+

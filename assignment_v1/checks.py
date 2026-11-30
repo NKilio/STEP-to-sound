@@ -3,17 +3,24 @@ import warnings
 from pathlib import Path
 import numpy as np
 
+
+def short_warning(message, category, filename, lineno, line=None):
+    return f"{message}\n"
+
+warnings.formatwarning = short_warning #better warnings format
+
+
 def check_geometry(path):
     """Raise if the STEP file doesnt exist, suggesting the closest existing name"""
     if path.exists():
         return
     available = sorted(p.stem for p in path.parent.glob("*.step")) #searches the parent folder for any *.step files
-    close = difflib.get_close_matches(Path(shape).stem, available, n=1) #all found *.step file names with fuzzy 
+    close = difflib.get_close_matches(path.stem, available, n=1) #all found *.step file names with fuzzy 
                                                         #search close to the inputed one
     if close: #if there are files spelled close to what is inputed 
         hint = f" Did you mean '{close[0]}.step'?"
     else: hint = ""            
-    raise FileNotFoundError(f"no geometry '{shape}'.{hint}\n"
+    raise FileNotFoundError(f"no geometry '{path.name}'.{hint}\n"
                             f"Available: {', '.join(available)}")      
 
 
@@ -87,7 +94,7 @@ def check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, F0, duration,
 def check_maxh(maxh, size):
     """Checks if the mesh is too coarse"""    
     if maxh is not None and maxh > size / 3:
-        raise ValueError(f"too coarse of a mesh, pick a maxh <= {size / 3:.3g}")
+        warnings.warn(f"too coarse of a mesh, pick a maxh <= {size / 3:.3g}")
 
 
 def check_rigid(rigid, freqs):
@@ -166,4 +173,4 @@ def check_resolution(freqs, mu, rho, maxh, per_wavelength=3):
     if n_bad: #True when n_bad != 0
         warnings.warn(f"{n_bad} of {len(freqs)} modes are above {f_ok:.0f} Hz, where the mesh has "
                       f"fewer than {per_wavelength} elements per shear wavelength. Their frequencies are "
-                      f"untrustworthy. Use a smaller maxh fot them")
+                      f"untrustworthy. Use a smaller maxh for them")
