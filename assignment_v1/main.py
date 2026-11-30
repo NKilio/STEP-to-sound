@@ -8,8 +8,8 @@ from scipy.integrate import cumulative_trapezoid
 import csv
 from pathlib import Path
 from types import SimpleNamespace
-from checks import (check_geometry, check_material, check_material_values, check_inputs,
-                    check_rigid, check_strike, check_mic, check_sound)
+from checks import (check_geometry, check_solid, check_size, check_material, check_material_values, check_inputs,
+                    check_maxh, check_rigid, check_n_modes, check_strike, check_mic, check_sound, check_resolution)
 
 
 def load_geometry(shape):
@@ -38,11 +38,15 @@ def load_geometry(shape):
     solid = OCCGeometry(str(path)).shape
     solid = solid.Scale(Pnt(0, 0, 0), 1e-3) #step files use mm, thus the conversion
 
+    check_solid(solid, shape) #checks if the solid consists of anything other that 1 solid body
+
     (x0, y0, z0), (x1, y1, z1) = solid.bounding_box   #the bounding box of the solid
     lo, hi = np.array([x0, y0, z0]), np.array([x1, y1, z1]) 
 
     centre = (lo + hi)/2    #center of the bounding box
     size = (hi - lo).max()  #the longest side of the bounding box
+
+    check_size(size, shape) #checks the size of the solid
     return solid, centre, size
 
 
@@ -64,8 +68,10 @@ def make_mesh(solid, maxh, size):
     mesh: ngsolve.Mesh
         Thetrahedral mesh of the solid
     maxh: float
-        The biggest allowed size of an eement of the mesh
+        The biggest allowed size of an element of the mesh
     """
+    check_maxh(maxh, size) #checks if the mesh is too coarse
+
     if maxh is None:  
         maxh = size / 10  #default maxh size if given no input   
     curve = 2
@@ -102,7 +108,7 @@ def load_material(material):
         MATERIALS = {row["name"]: row for row in csv.DictReader(f)}
 
     #checks if the material exists
-    material_check(material, MATERIALS)
+    check_material(material, MATERIALS)
     mat = MATERIALS[material]
 
     E = float(mat["E"]) 
@@ -194,6 +200,8 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
 
     #The Finite Elements Space of polynomial order 2 (P2 elements)
     fes = ng.VectorH1(mesh, order=2)
+
+    check_n_modes(n_modes, n_rigid, fed.ndof) #checks that n_modes+n_rigid<unknowns
 
     #Trial and test functions
     u, v = fes.TnT()
@@ -614,16 +622,17 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     if mic is None:
         rnd = np.array([np.sqrt(2), np.sqrt(3), 1.0])
         mic = centre + 3.5 * size * rnd / np.linalg.norm(rnd)
-    check_mic(mic, centre, size) #checks if hte mic is inside the solid's boudnding box
 
     fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid)
     check_rigid(rigid, freqs) #checks if the droped rigid modes are close to 0Hz
+    check_resolution(freqs, mu, rho, maxh, per_wavelength=3) #checks if the higher modes resolve well    
     points, tris, point_normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
+    check_mic(mic, centre, points, size) #checks the microphone's position    
     i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)
-    check_strike(points, i, strike_point, radius, maxh, size) #checks the strike
+    check_strike(points, i, strike_point, radius, maxh, size, d, point_normals, limit=0.3) #checks the strike
     fs, t, s, pulse_s, qdd = modal_response(freqs, eta, b, tau, F0, duration)
     W = radiation_weights(mesh, fes, vecs, freqs, mic, fs)
     pressure = total_pressure(W, qdd, freqs, fs, t)
-    check_sound(pressure, freqs, fs) #checks the sound
+    check_sound(pressure, W, freqs, fs) #checks the sound
 
     return SimpleNamespace(**locals())
