@@ -116,7 +116,6 @@ def convergence(shape="sphere.step", material="steel", maxhs=(0.1, 0.07, 0.05, 0
         
             if i>0:
                 #compares the how much the error has shrinked with the previous mesh size.
-                #Theory predicts around (maxh_previous - maxh_current)^2
                 ratio = maxhs[i - 1] / maxh
                 drop = errors[n][-1] / error  #how many times smaller the error got
                 predicted = (ratio) ** 4  #theory (P2)-> error h^4, so drop = ratio^4

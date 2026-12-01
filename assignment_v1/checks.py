@@ -1,6 +1,5 @@
 import difflib
 import warnings
-from pathlib import Path
 import numpy as np
 
 
@@ -38,7 +37,7 @@ def check_size(size, shape):
     if 1e-3 <= size <= 10:
         return
     if size < 1e-3:
-        raise ValueError(f"{shape} is only {size*1e-3:.3f} mm across, STEP file was probably saved in m instead of mm")
+        raise ValueError(f"{shape} is only {size*1e3:.3f} mm across, STEP file was probably saved in m instead of mm")
     if size > 10:
         raise ValueError(f"{shape} is {size:.1f} m across, STEP file was probably saved in a unit smaller than mm")
 
@@ -49,9 +48,9 @@ def check_material(material, materials):
     #same logic as check_geometry
     if material in materials:
         return
-    close = difflib.get_close_matches(materia, sorted(materials), n=1)
+    close = difflib.get_close_matches(material, sorted(materials), n=1)
     if close:
-        hint = f" Did you mean '{close[0]}.step'?"
+        hint = f" Did you mean '{close[0]}'?"
     else: hint = "" 
     raise ValueError(f"unknown material '{material}'.{hint}\n"
                      f"Available: {', '.join(sorted(materials))}")
@@ -104,13 +103,13 @@ def check_rigid(rigid, freqs):
         warnings.warn(f"rigid modes up to {rigid.max():.1f} Hz, not near 0 "
                       f"(first elastic mode {freqs[0]:.1f} Hz)") 
     if freqs[0] < 1.0:
-        warnings.warn(f"first elastic mdoe {freqs[0]:.3g} Hz is near zero"
+        warnings.warn(f"first elastic mdoe {freqs[0]:.3g} Hz is near zero "
                         "more than one body or n_rigid too small")
 
             
 def check_n_modes(n_modes, n_rigid, ndof):
     if n_modes + n_rigid >= ndof:
-        raise ValueError(f"asked for {n_modes} + {n_rigid} rigid modes, but the mesh has only {ndof} unknowns."
+        raise ValueError(f"asked for {n_modes} + {n_rigid} rigid modes, but the mesh has only {ndof} unknowns. "
                          "Choose less elastic modes or a finer mesh")
 
 
@@ -128,7 +127,7 @@ def check_strike(points, i, strike_point, radius, maxh, size, d, point_normals, 
     cos_angle = abs(d @ point_normals[i]) #|d (dot) n|
     if cos_angle < limit: #checks if the strike direction is nearly perpendicular to the surface normal
         angle = np.degrees(np.arccos(cos_angle)) #cos^(-1), turning the cos to an angle again
-        warnings.warn(f"the strike direction is {angle:.0f} from the surface normal so the strike is "
+        warnings.warn(f"the strike direction is {angle:.0f}° from the surface normal so the strike is "
                       f"nearly tanget to the surface and the hammer mostly slides along the surface "
                       f"instead of pushing into it")
 
@@ -140,7 +139,7 @@ def check_mic(mic, centre, points, size):
         warnings.warn(f"microphone at {mic} is inside the solid's bounding box")
     nearest = np.linalg.norm(points-mic, axis=1).min() #min of the distance to the mic of every surface vertex
     if nearest < size / 10:
-        warnings.warn(f"microphone is only {nearest*1e-3:.0f} mm away from the surface. "
+        warnings.warn(f"microphone is only {nearest*1e3:.0f} mm away from the surface. "
                       f"Sound is dominated by the colsest patches")
 
 
@@ -150,7 +149,7 @@ def check_sound(pressure, W, freqs, fs):
         warnings.warn("the sound contains NaN or infinite values")
     elif not np.any(pressure): #everything inside pressure is 0
         if not np.any(W): #everything inside W is 0
-            warnings.ward("no mode radiates to the microphone")
+            warnings.warn("no mode radiates to the microphone")
         else:
             warnings.warn("the sound is silent. The strike excites no mode that reaches the microphone") 
     

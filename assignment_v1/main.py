@@ -209,7 +209,7 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
         return ng.Sym(ng.Grad(u))  # ε =1/2(αναδελτα(u)+αναδελτα(u)^T)
 
     def stress(eps):
-            return 2*mu*eps + lam*ng.Trace(eps)*ng.Id(3)  #σ = 2*μ*ε + λ*tr(ε)*I
+        return 2*mu*eps + lam*ng.Trace(eps)*ng.Id(3)  #σ = 2*μ*ε + λ*tr(ε)*I
 
         
     #The mass matrix assembled from it's bilinear form

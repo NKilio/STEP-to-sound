@@ -54,7 +54,7 @@ def q_probe(res, times, damping_boost=1.0):
     w = 2 * np.pi * freqs   
 
 
-    z = zeta * damping_boost  #damping boosted
+    z = min(zeta * damping_boost, 0.9) #damping boosted. The min in case zeta*damping goes above 1 
     wd_b = w * np.sqrt(1 - z**2) #new w_d
     lamda_b = -z * w + 1j * wd_b #new lamda
     
@@ -120,7 +120,7 @@ def damping_boost_for(res, fade, duration):
         return 1.0                                       
     zeta, w0 = res.eta / 2, 2 * np.pi * res.freqs[0]
     damping_boost = np.log(1 / fade) / (zeta * w0 * duration) #The modes fade on a factor of e^(-ζωt) wothout the damping boost
-            #e^(-(db)*ζωt) with it. fade --> target energy of the motion after the "duration". Solving the equatio
+            #e^(-(db)*ζωt) with it. fade --> target amplitude of the motion after the "duration". Solving the equatio
             #e^(-(db)*ζωt) = fade gives the target damping boost
     return(damping_boost)
 
