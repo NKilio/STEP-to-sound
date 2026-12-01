@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.special import spherical_jn
 from scipy.optimize import brentq
-from IPython.display import Markdown
+from IPython.display import display, Markdown
 from main import load_material, load_geometry, make_mesh, solve_modes, extract_surface
 
 
@@ -68,14 +68,14 @@ def torsional_group(freqs, D, normals, n):
 
     #torsional modes come in groups of order n, containing 2*n+1 modes
     #So the group of order n starts at position (2*2+1)+(2*3+1)+...+(2*(n-1)+1) = 
-    #2*((n-1)*(n)/2) + (n-2)*1 - (2*1+1) -(2*0+1) = n^2-4 
+    #2*((n-1)*(n)/2) + (n-2)*1 - (2*1) -(2*0) = n^2-4 
     start = n**2 - 4 
 
     #the slice containg the torsional modes of order n
     return torsional[start:start+ 2*n+1]
 
 
-def convergence(shape="sphere.step", material="steel", maxhs=(0.1, 0.07, 0.05, 0.035), n=2, n_modes=15):
+def convergence(shape="sphere.step", material="steel", maxhs=(0.1, 0.07, 0.05, 0.035), n_max=3, n_modes=30):
     """
     Table of the torsional modes of order n against Lamb's exact value for several meshes.
 
@@ -85,45 +85,54 @@ def convergence(shape="sphere.step", material="steel", maxhs=(0.1, 0.07, 0.05, 0
         File name of the STEP file
     material: str
         The name of the material on the csv file
-    maxhs: touple
+    maxhs: tuple
         maxh values to calculate
-    n: int
-        Order of the torsional group
+    n_max: int
+        Max order of the torsional group
     n_modes: int
         Number of elastic modes to be kept
     """
     E, nu, rho, eta, mu, lam = load_material(material)
     solid, centre, size = load_geometry(shape)
-    f_exact = lamb_torsional(n, mu, rho, size/2) #exact frequency of torsional modes of order n
 
-    rows, errors =[], []
+    ns = range(2, n_max+1)
+    f_exact = {n: lamb_torsional(n, mu, rho, size/2) for n in ns}
+
+    rows = {n: [] for n in ns}      
+    errors = {n: [] for n in ns}
+
     for i, maxh in enumerate(maxhs):
+
         mesh, _ = make_mesh(solid, maxh, size)
         fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, 6)
         points, tris, normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
 
-        f = torsional_group(freqs, D, normals, n)
-        if len(f) < 2*n+1: #slice of tortional modes of order n cat before it ended
-            raise ValueError(f"found only {len(f)} torsional modes of order {n}. Increase n_modes")
+        for n in ns:
+            f = torsional_group(freqs, D, normals, n)
+            if len(f) < 2*n+1: #slice of tortional modes of order n cat before it ended
+                raise ValueError(f"found only {len(f)} torsional modes of order {n}, expected {2*n+1}. Increase n_modes")
 
-        error = (f.mean() - f_exact) / f_exact #classic error, using the mean of the values in f
+            error = (f.mean() - f_exact[n]) / f_exact[n] #classic error, using the mean of the values in f
+        
+            if i>0:
+                #compares the how much the error has shrinked with the previous mesh size.
+                #Theory predicts around (maxh_previous - maxh_current)^2
+                ratio = maxhs[i - 1] / maxh
+                drop = errors[n][-1] / error  #how many times smaller the error got
+                predicted = (ratio) ** 4  #theory (P2)-> error h^4, so drop = ratio^4
+                order = np.log(drop) / np.log(ratio) #the order of the error shrinkage
+                drop_text, predicted_text, order_text = f"{drop:.1f}", f"{predicted:.1f}", f"{order:.1f}"
+            else:  #the first mesh has nothing to compare with
+                drop_text = predicted_text = order_text = "-"
+            
+            errors[n].append(error)
 
-        if i>0: 
-            #compares the how much the error has shrinked with the previous mesh size.
-            #Theory predicts around (maxh_previous - maxh_current)^2
-            drop = errors[-1] / error  #how many times smaller the error got
-            predicted = (maxhs[i - 1] / maxh) ** 4  #what error -> h^4 (P2 theory) predicts
-            order = np.log(drop) / np.log(maxhs[i - 1] / maxh) #the order of the error shrinkage
-            drop_text, predicted_text, order_text = f"{drop:.1f}", f"{predicted:.1f}", f"{order:.1f}"
-        else:  #the first mesh has nothing to compare with
-            drop_text = predicted_text = order_text = "-"
-        errors.append(error)
 
-        rows.append(f"| {maxh} | {fes.ndof} | {f.mean():.2f} | {f.max() - f.min():.2f} "
-                    f"| {100 * error:.4f} % | {drop_text} | {predicted_text} | {order_text} |")
+            rows[n].append(f"| {n} | {maxh:.3f} | {fes.ndof} | {f.mean():.2f} | {f.max() - f.min():.2f} "
+                        f"| {f_exact[n]:.2f} | {100 * error:.4f} % | {drop_text} | {predicted_text} | {order_text} |")
 
-    display(Markdown(f"**{shape}, {material}, torsional modes of order {n}:** "
-                    f"Lamb (exact) = {f_exact:.2f} Hz\n\n"
-                     "| maxh [m] | unknowns | FEM mean [Hz] | spread [Hz] | error "
-                     "| error drop | predicted (h⁴) | order |\n"
-                     "|---|---|---|---|---|---|---|---|\n" + "\n".join(rows)))
+    display(Markdown(f"**{shape}, {material}, torsional modes of order 2 up to order {n_max}**\n\n"
+                     "| n | maxh [m] | unknowns | FEM mean [Hz] | spread [Hz] | exact frequency (Lamb) "
+                     "|error | error drop | predicted (h⁴) | order |\n"
+                     "|---|---|---|---|---|---|---|---|---|---|\n"
+                     + "\n".join(row for n in ns for row in rows[n])))
