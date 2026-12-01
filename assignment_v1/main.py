@@ -8,8 +8,7 @@ from scipy.integrate import cumulative_trapezoid
 import csv
 from pathlib import Path
 from types import SimpleNamespace
-from checks import (check_geometry, check_solid, check_size, check_material, check_material_values, check_inputs,
-                    check_maxh, check_rigid, check_n_modes, check_strike, check_mic, check_sound, check_resolution)
+import checks
 
 
 def load_geometry(shape):
@@ -33,12 +32,12 @@ def load_geometry(shape):
     path = Path(__file__).parent / "geometries" / shape  #since everything lives under the .../assignment directory
                                                               #this is hte easiest way to call the different geometries
     #checks if the file path exists                                                         
-    check_geometry(path)
+    checks.check_geometry(path)
 
     solid = OCCGeometry(str(path)).shape
     solid = solid.Scale(Pnt(0, 0, 0), 1e-3) #step files use mm, thus the conversion
 
-    check_solid(solid, shape) #checks if the solid consists of anything other that 1 solid body
+    checks.check_solid(solid, shape) #checks if the solid consists of anything other that 1 solid body
 
     (x0, y0, z0), (x1, y1, z1) = solid.bounding_box   #the bounding box of the solid
     lo, hi = np.array([x0, y0, z0]), np.array([x1, y1, z1]) 
@@ -46,7 +45,7 @@ def load_geometry(shape):
     centre = (lo + hi)/2    #center of the bounding box
     size = (hi - lo).max()  #the longest side of the bounding box
 
-    check_size(size, shape) #checks the size of the solid
+    checks.check_size(size, shape) #checks the size of the solid
     return solid, centre, size
 
 
@@ -70,7 +69,7 @@ def make_mesh(solid, maxh, size):
     maxh: float
         The biggest allowed size of an element of the mesh
     """
-    check_maxh(maxh, size) #checks if the mesh is too coarse
+    checks.check_maxh(maxh, size) #checks if the mesh is too coarse
 
     if maxh is None:  
         maxh = size / 10  #default maxh size if given no input   
@@ -108,7 +107,7 @@ def load_material(material):
         MATERIALS = {row["name"]: row for row in csv.DictReader(f)}
 
     #checks if the material exists
-    check_material(material, MATERIALS)
+    checks.check_material(material, MATERIALS)
     mat = MATERIALS[material]
 
     E = float(mat["E"]) 
@@ -118,7 +117,7 @@ def load_material(material):
     source = mat["source"]
 
     #checks if the material's values make physical sense
-    check_material_values(material, E, nu, rho, eta)
+    checks.check_material_values(material, E, nu, rho, eta)
 
     #Secons and first Lame parameters respectively
     mu =  E / (2 * (1 + nu))
@@ -201,7 +200,7 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
     #The Finite Elements Space of polynomial order 2 (P2 elements)
     fes = ng.VectorH1(mesh, order=2)
 
-    check_n_modes(n_modes, n_rigid, fes.ndof) #checks that n_modes+n_rigid<unknowns
+    checks.check_n_modes(n_modes, n_rigid, fes.ndof) #checks that n_modes+n_rigid<unknowns
 
     #Trial and test functions
     u, v = fes.TnT()
@@ -609,7 +608,7 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
         viewer = "webgui"    
 
     #checks the case's arguments
-    check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, 
+    checks.check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, 
                 F0, duration, strike_point, direction, mic)    
 
     E, nu, rho, eta, mu, lam = load_material(material)
@@ -624,16 +623,16 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
         mic = centre + 3.5 * size * rnd / np.linalg.norm(rnd)
 
     fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid)
-    check_rigid(rigid, freqs) #checks if the droped rigid modes are close to 0Hz
-    check_resolution(freqs, mu, rho, maxh, per_wavelength=3) #checks if the higher modes resolve well    
+    checks.check_rigid(rigid, freqs) #checks if the droped rigid modes are close to 0Hz
+    checks.check_resolution(freqs, mu, rho, maxh, per_wavelength=3) #checks if the higher modes resolve well    
     points, tris, point_normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
-    check_mic(mic, centre, points, size) #checks the microphone's position    
+    checks.check_mic(mic, centre, points, size) #checks the microphone's position    
     i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)
-    check_strike(points, i, strike_point, radius, maxh, size, d, point_normals, limit=0.3) #checks the strike
+    checks.check_strike(points, i, strike_point, radius, maxh, size, d, point_normals, limit=0.3) #checks the strike
     fs, t, s, pulse_s, qdd = modal_response(freqs, eta, b, tau, F0, duration)
     W = radiation_weights(mesh, fes, vecs, freqs, mic, fs)
     pressure = total_pressure(W, qdd, freqs, fs, t)
-    check_sound(pressure, W, freqs, fs) #checks the sound
+    checks.check_sound(pressure, W, freqs, fs) #checks the sound
 
     return SimpleNamespace(**locals())
 
@@ -668,12 +667,12 @@ def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, 
     if F0 is None:
         F0 = res.F0
 
-    check_inputs(res.viewer, res.maxh, len(res.freqs), res.n_rigid, radius, tau, F0,
+    checks.check_inputs(res.viewer, res.maxh, len(res.freqs), res.n_rigid, radius, tau, F0,
                 res.duration, strike_point, direction, res.mic) #checks the inputs
 
     i, d, F, b, density = strike_force(res.mesh, res.fes, res.vecs, res.points, res.point_normals,
                                        strike_point, direction, radius)
-    check_strike(res.points, i, strike_point, radius, res.maxh, res.size, d, res.point_normals) #checks the strike
+    checks.check_strike(res.points, i, strike_point, radius, res.maxh, res.size, d, res.point_normals) #checks the strike
     fs, t, s, pulse_s, qdd = modal_response(res.freqs, res.eta, b, tau, F0, res.duration)
     pressure = total_pressure(res.W, qdd, res.freqs, fs, t)
 
@@ -682,9 +681,5 @@ def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, 
     #.__dict__.update updates only the chosen entries in the new one
     new.__dict__.update(strike_point=strike_point, direction=direction, radius=radius, tau=tau, F0=F0, i=i, d=d, F=F, 
                         b=b, density=density, fs=fs, t=t, s=s, pulse_s=pulse_s, qdd=qdd, pressure=pressure)    
-    check_sound(pressure, res.W, res.freqs, fs)
+    checks.check_sound(pressure, res.W, res.freqs, fs)
     return new    
-
-
-
-

@@ -470,6 +470,9 @@ def show_motion(res, duration=2e-3, n_frames=60, exaggeration=0.05, fade=None, v
 
 
 def pick_strike(res):
+    """
+    Click on the solid to strike it there and hear the result.
+    """
     points, triangles, size = surface(res)
     plot = k3d.plot(grid_visible=False, axes_helper=0, background_color=BACKGROUND, menu_visibility=False,
                          height=500)
@@ -505,8 +508,3 @@ def pick_strike(res):
 
     solid_mesh.click_callback = on_click #when solid_mesh is clicked, call on_click
     side_by_side(plot, [picking, sound_box])
-
-
-
-
-
