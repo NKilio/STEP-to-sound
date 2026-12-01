@@ -9,6 +9,7 @@ import csv
 from pathlib import Path
 from types import SimpleNamespace
 import checks
+from threadpoolctl import threadpool_limits 
 
 
 def load_geometry(shape):
@@ -49,7 +50,7 @@ def load_geometry(shape):
     return solid, centre, size
 
 
-def make_mesh(solid, maxh, size):
+def make_mesh(solid, maxh, size, order=2):
     """
     Meshes the solid
 
@@ -61,6 +62,8 @@ def make_mesh(solid, maxh, size):
         The biggest allowed size of an eement of the mesh
     size: float
         Longest side of the bounding box
+    order: int
+        The order of the elements
 
     Returns
     -------
@@ -73,9 +76,8 @@ def make_mesh(solid, maxh, size):
 
     if maxh is None:  
         maxh = size / 10  #default maxh size if given no input   
-    curve = 2
     mesh = ng.Mesh(OCCGeometry(solid).GenerateMesh(maxh=maxh))
-    mesh.Curve(curve)
+    mesh.Curve(order)
     return mesh, maxh
 
 
@@ -160,7 +162,7 @@ def shifted_solver(K, M, sigma):
     return solve
 
 
-def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
+def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid, order=2):
     """
     Compute the lowest vibration modes of the solid.
 
@@ -182,6 +184,8 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
         Number of elastic modes to be kept
     n_rigid: int
         Number of rigid modes to be dropped
+    orded: int
+        The element's order
 
     Returns
     -------
@@ -198,7 +202,7 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
     """
 
     #The Finite Elements Space of polynomial order 2 (P2 elements)
-    fes = ng.VectorH1(mesh, order=2)
+    fes = ng.VectorH1(mesh, order=order)
 
     checks.check_n_modes(n_modes, n_rigid, fes.ndof) #checks that n_modes+n_rigid<unknowns
 
@@ -214,14 +218,15 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
         
     #The mass matrix assembled from it's bilinear form
     mass = ng.BilinearForm(fes)
-    mass += rho * ng.InnerProduct(u, v) * ng.dx #weak form
+    mass += rho * ng.InnerProduct(u, v) * ng.dx(bonus_intorder=2 )#weak form. The bonus_intorder because more accurate
+                                                                      #integration is needed for compairing small errors
     mass.Assemble()
     M_ng = mass.mat #as ngsolve matrix
     M = sp.csr_matrix(M_ng.CSR(), shape=(M_ng.height, M_ng.width), copy = True) #as a scipy sparse matrix
 
     #The stiffnes matrix assembled from it's bilinear form
     stiffness = ng.BilinearForm(fes)
-    stiffness += ng.InnerProduct(stress(strain(u)), strain(v)) * ng.dx #weak form
+    stiffness += ng.InnerProduct(stress(strain(u)), strain(v)) * ng.dx(bonus_intorder=2)#weak form
     stiffness.Assemble()
     K_ng = stiffness.mat #as ngsolve matrix
     K = sp.csr_matrix(K_ng.CSR(), shape=(K_ng.height, K_ng.width), copy=True) #as a scipy sparse matrix
@@ -232,7 +237,8 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid):
     solve_shifted = shifted_solver(K, M, sigma)
 
     shifted_inverse = LinearOperator(K.shape, matvec=solve_shifted, dtype=float)
-    omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse)
+    with threadpool_limits(limits=1): #I have no idea why, idk. It save 3,5x time tho!!!!
+        omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse, v0=np.ones(K.shape[0]))
     del solve_shifted, shifted_inverse #huge space in RAM, in the GBs order    
     order = np.argsort(omega2)                  
     omega2, vecs = omega2[order], vecs[:, order]
@@ -557,7 +563,7 @@ def total_pressure(W, qdd, freqs, fs, t):
     return pressure
 
 
-def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point=None,
+def case(shape, material="steel", maxh=None, order=2, n_modes=51, n_rigid=6, strike_point=None,
          radius=None, tau=1.0e-4, F0=100.0, direction=None, mic=None, duration=3.0, viewer=None):
     """
     Runs the whole pipeline:
@@ -574,6 +580,8 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     maxh: float
         The biggest allowed size of an eement of the mesh
         Default: size/10
+    order: int
+        The elememt's order
     n_modes: int
         Number of elastic modes to be kept
     n_rigid: int
@@ -614,7 +622,7 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
     E, nu, rho, eta, mu, lam = load_material(material)
     solid, centre, size = load_geometry(shape)
 
-    mesh, maxh = make_mesh(solid, maxh, size)
+    mesh, maxh = make_mesh(solid, maxh, size, order)
 
     if radius is None:
         radius = max(size / 20, maxh)
@@ -622,9 +630,9 @@ def case(shape, material="steel", maxh=None, n_modes=51, n_rigid=6, strike_point
         rnd = np.array([np.sqrt(2), np.sqrt(3), 1.0])
         mic = centre + 3.5 * size * rnd / np.linalg.norm(rnd)
 
-    fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid)
+    fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid, order)
     checks.check_rigid(rigid, freqs) #checks if the droped rigid modes are close to 0Hz
-    checks.check_resolution(freqs, mu, rho, maxh, per_wavelength=3) #checks if the higher modes resolve well    
+    checks.check_resolution(freqs, mu, rho, maxh, order) #checks if the higher modes resolve well    
     points, tris, point_normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
     checks.check_mic(mic, centre, points, size) #checks the microphone's position    
     i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)

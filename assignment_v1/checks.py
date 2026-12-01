@@ -3,6 +3,8 @@ import warnings
 import numpy as np
 
 
+PER_WAVELENGTH = {1: 8, 2: 4, 3: 2.5, 4: 2}
+
 def short_warning(message, category, filename, lineno, line=None):
     return f"{message}\n"
 
@@ -66,8 +68,8 @@ def check_material_values(material, E, nu, rho, eta):
         raise ValueError(f"{material}: loss factor must be between 0 and 1, got {eta}") 
 
 
-def check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, F0, duration,
-                 strike_point, direction, mic):
+def check_inputs(viewer, maxh, order, n_modes, n_rigid, radius, tau, F0, duration,
+                 strike_point, direction, mic,):
     """Raise if any case's arguments are invalid"""
     if viewer not in ("k3d", "webgui"):
         raise ValueError("invalid viewer option, pick 'k3d' or 'webgui'")
@@ -77,6 +79,8 @@ def check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, F0, duration,
     for name, value in [("maxh", maxh), ("radius", radius)]:
         if value is not None and value <= 0:
             raise ValueError(f"{name} must be positive, got {value}")
+    if order not in (1, 2, 3, 4):
+        raise ValueError(f"order must be 1, 2, 3 or 4")
     if n_modes < 1:
         raise ValueError(f"n_modes must be at least 1, got {n_modes}")
     if n_rigid < 0:
@@ -158,13 +162,14 @@ def check_sound(pressure, W, freqs, fs):
         warnings.warn(f"{too_high} modes are above {0.45*fs/1e3:.1f} kHz and were left out of the sound")
 
 
-def check_resolution(freqs, mu, rho, maxh, per_wavelength=3):
+def check_resolution(freqs, mu, rho, maxh, order):
     """
     The shortest wavelength in the solid is about c_s / f_max, with c_s = sqrt(μ/ρ) the shear wave speed.
     P2 elements need roughly 3 or more elements per wavelength to be accurate.
     I compute the limit frequency f_ok = c_s / (per_wavelength(=3 here) * maxh(biggest element size))
     and count how many modes are above it. Those are not resolved well.
     """
+    per_wavelength = PER_WAVELENGTH[order]
     c_s = np.sqrt(mu / rho) #shear wave speed
     f_ok = c_s / (per_wavelength * maxh) #limit frequency
     n_bad = int((freqs > f_ok).sum()) #number of modes above it (True counts as 1, False as 0)
