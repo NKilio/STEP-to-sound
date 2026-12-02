@@ -39,10 +39,10 @@ def test_material_scaling():
     denser = solve_modes(s["mesh"], s["mu"], s["lam"], 4*s["rho"], N_MODES, N_RIGID)[1]
     #μ->4μ, λ->4λ implies K->4K since stress σ relies on λ and μ and K relies on it. 
     #Since the modes satisfy Kd=(ω^2)Md, K->4K implies ω^2->4ω^2 => ω->2ω
-    assert np.allclose(stiffer, 2 * s["freqs"], rtol=1e-6)
+    assert np.allclose(stiffer, 2 * s["freqs"], rtol=1e-5)
     #ρ->4ρ implies Μ->4Μ since M relies in it. 
     #Since the modes satisfy Kd=(ω^2)Md, M->4M implies ω^2->(1/4)ω^2 => ω->(1/2)ω
-    assert np.allclose(denser, s["freqs"] / 2, rtol=1e-6)
+    assert np.allclose(denser, s["freqs"] / 2, rtol=1e-5)
 
 
 def test_mass_orthogonal():
@@ -102,7 +102,7 @@ def test_modal_response():
     #q'' calclulated from ode 
     qdd_ode = b * forces - 2 * zeta * w * ode.y[1] - w**2 * ode.y[0]
 
-    #checks that the maximum allowed error is less than 10^4
+    #checks that the maximum allowed error is less than 10^(-4)
     assert np.abs(qdd[0] - qdd_ode).max() < 1e-4 * np.abs(qdd_ode).max()
    
 

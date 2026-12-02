@@ -161,6 +161,9 @@ def shifted_solver(K, M, sigma):
 
     def solve(b):
         return solver.solve(upper, b)
+    
+    solve.free = lambda: solver.free_memory(everything=True) #black magic. pardiso's factorization lines in MKl memory
+                                                             #deleting the python object doesnt free it
     return solve
 
 
@@ -240,14 +243,20 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid, order=2):
 
     shifted_inverse = LinearOperator(K.shape, matvec=solve_shifted, dtype=float)
 
+    v0 = np.random.default_rng(0).standard_normal(K.shape[0])
+
     #black optimization magic
     openblas = {lib["prefix"]: 2 for lib in threadpool_info() if lib["internal_api"] == "openblas"}
-    with threadpool_limits(limits=openblas):
-        omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse)
+    try:
+        with threadpool_limits(limits=openblas):
+            omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse, tol=1e-10, v0=v0)
+            #1e-10 is far below the FEM error, and avoids a restart
+    finally:
+        solve_shifted.free()  #always free the memory, even if an error occurs on the try part
     
-    del solve_shifted, shifted_inverse #huge space in RAM, in the GBs order    
-    order = np.argsort(omega2)                  
-    omega2, vecs = omega2[order], vecs[:, order]
+    del solve_shifted, shifted_inverse #drops the shifted matrix the solver still holds (the factorisation is freed above)   
+    sort = np.argsort(omega2)                  
+    omega2, vecs = omega2[sort], vecs[:, sort]
 
     for k in range(vecs.shape[1]):
         d = vecs[:, k]
