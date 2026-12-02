@@ -178,3 +178,4 @@ def check_resolution(freqs, mu, rho, maxh, order):
         warnings.warn(f"{n_bad} of {len(freqs)} modes are above {f_ok:.0f} Hz, where the mesh has "
                       f"fewer than {per_wavelength} elements per shear wavelength. Their frequencies are "
                       f"untrustworthy. Use a smaller maxh for them")
+    return f_ok

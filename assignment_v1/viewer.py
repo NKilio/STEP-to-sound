@@ -396,6 +396,8 @@ def describe_mode(res, k):
         text += "\n(barely excited: the strike is near a nodal line of this mode)"
     if radiation < 0.01:
         text += "\n(radiates poorly to this microphone)"
+    if f > res.f_ok:
+        text += f"\n(above the resolution limit {res.f_ok:.0f} Hz: shape and frequency approximate)"
     return text
 
 def animate(res, t, u, exaggeration=0.1, seconds=4.0, label="after the strike", markers=False):
@@ -469,22 +471,21 @@ def show_motion(res, duration=2e-3, n_frames=60, exaggeration=0.05, fade=None, v
 """Strike picker widget"""
 
 
-def pick_strike(res):
+def pick_strike(res, duration=2e-3, n_frames=60, exaggeration=0.05, fade=None, seconds=4.0):
     """
     Click on the solid to strike it there and hear the result.
     """
     points, triangles, size = surface(res)
-    plot = k3d.plot(grid_visible=False, axes_helper=0, background_color=BACKGROUND, menu_visibility=False,
-                         height=500)
-    solid_mesh = k3d.mesh(points, triangles, color=0x00FF00)
-    plot += solid_mesh #the solid mesh
-    plot += k3d.mesh(points, triangles, wireframe=True, color=0x000000) #the mesh lines
+    at_rest = np.zeros(len(points), dtype=np.float32) #the colour of a solid at rest    
+    plot, solid_mesh, wire_mesh = picture(points, triangles, points, at_rest)
     dot, lines = k3d_strike(res) #the original strike
     plot += dot
     plot += lines
 
     picking = widgets.ToggleButton(value=True, description="pick", layout=widgets.Layout(width="auto")) #the pick, view toggle
+    motion = widgets.Button(description="▶ show motion", layout=widgets.Layout(width="auto")) #the "show animation" button   
     sound_box = widgets.Output() #the soundbox
+    latest = res 
 
     def set_mode(change):
         if change["new"]: #True when pressed, False when not
@@ -495,16 +496,38 @@ def pick_strike(res):
     picking.observe(set_mode, "value") #observes if the pick button is pressed
     plot.mode = "callback" #the button starts pressed
 
-    def on_click(params): #what happens on click
-        new = strike_again(res, strike_point=params["position"]) #the new strike at the clicked point
+    def still():
+        #stops the animation and puts the solid back on its original state
+        plot.stop_auto_play()
+        solid_mesh.vertices = points
+        wire_mesh.vertices = points
+        solid_mesh.attribute = at_rest #no colours -> back to plain green
 
-        new_dot, new_lines = k3d_strike(new) #new stike dot and lines
+    def on_click(params): #what happens on click
+        nonlocal latest
+        still()
+        latest = strike_again(res, strike_point=params["position"]) #the new strike at the clicked point
+
+        new_dot, new_lines = k3d_strike(latest) #new stike dot and lines
         dot.positions = new_dot.positions
         lines.vertices = new_lines.vertices
 
         sound_box.clear_output() #clears the old soundbox output
         with sound_box: 
-            display((Audio(new.pressure, rate=new.fs, autoplay=True))) #new sound_box output
+            display((Audio(latest.pressure, rate=latest.fs, autoplay=True))) #new sound_box output
+
+    def show_motion(button):
+        t = np.linspace(0, duration, n_frames)
+        boost = damping_boost_for(latest, fade, duration)
+        u = np.einsum("kpc,kt->tpc", latest.D, q_probe(latest, t, boost))   #surface motion, every frame
+        u = u / lengths(u).max()
+        vertices, colours = frames_of(points, u, seconds, exaggeration * size)
+        solid_mesh.vertices = vertices #a dict {time: vertices}: k3d animates it
+        solid_mesh.attribute = colours #a dict {time: colours}: the colours move with the frames
+        wire_mesh.vertices = vertices
+        plot.time = 0.0
+        plot.start_auto_play()
 
     solid_mesh.click_callback = on_click #when solid_mesh is clicked, call on_click
-    side_by_side(plot, [picking, sound_box])
+    motion.on_click(show_motion)
+    side_by_side(plot, [picking, motion, player(plot), sound_box])

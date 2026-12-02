@@ -616,7 +616,7 @@ def case(shape, material="steel", maxh=None, order=2, n_modes=51, n_rigid=6, str
         viewer = "webgui"    
 
     #checks the case's arguments
-    checks.check_inputs(viewer, maxh, n_modes, n_rigid, radius, tau, 
+    checks.check_inputs(viewer, maxh, order, n_modes, n_rigid, radius, tau, 
                 F0, duration, strike_point, direction, mic)    
 
     E, nu, rho, eta, mu, lam = load_material(material)
@@ -632,7 +632,7 @@ def case(shape, material="steel", maxh=None, order=2, n_modes=51, n_rigid=6, str
 
     fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, n_modes, n_rigid, order)
     checks.check_rigid(rigid, freqs) #checks if the droped rigid modes are close to 0Hz
-    checks.check_resolution(freqs, mu, rho, maxh, order) #checks if the higher modes resolve well    
+    f_ok = checks.check_resolution(freqs, mu, rho, maxh, order) #checks if the higher modes resolve well    
     points, tris, point_normals, areas, vertex_ids, D = extract_surface(mesh, fes, vecs)
     checks.check_mic(mic, centre, points, size) #checks the microphone's position    
     i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)
@@ -675,7 +675,7 @@ def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, 
     if F0 is None:
         F0 = res.F0
 
-    checks.check_inputs(res.viewer, res.maxh, len(res.freqs), res.n_rigid, radius, tau, F0,
+    checks.check_inputs(res.viewer, res.maxh, res.order, len(res.freqs), res.n_rigid, radius, tau, F0,
                 res.duration, strike_point, direction, res.mic) #checks the inputs
 
     i, d, F, b, density = strike_force(res.mesh, res.fes, res.vecs, res.points, res.point_normals,
