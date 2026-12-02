@@ -1,3 +1,6 @@
 __pycache__/
 .ipynb_checkpoints/
 ng.ini
+*.npy
+.pytest_cache/
+
