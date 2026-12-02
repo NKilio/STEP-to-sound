@@ -15,7 +15,7 @@ def sphere():
     E, nu, rho, eta, mu, lam = load_material("steel")
     solid, centre, size = load_geometry("sphere.step")
     #a coarse mesh is used since it delivers the points of the tests while taking a significant load out fo computations
-    mesh, maxh = make_mesh(solid, 0.1, size)
+    mesh, maxh = make_mesh(solid, 0.05, size)
     fes, freqs, vecs, rigid = solve_modes(mesh, mu, lam, rho, N_MODES, N_RIGID)
     return dict(mu=mu, lam=lam, rho=rho, eta=eta, centre=centre, size=size,
                 mesh=mesh, fes=fes, freqs=freqs, vecs=vecs, rigid=rigid)

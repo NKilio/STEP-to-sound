@@ -1,3 +1,5 @@
+import os
+os.environ.setdefault("KMP_BLOCKTIME", "0") #black optimization magic
 import numpy as np
 import ngsolve as ng
 import scipy.sparse as sp
@@ -9,7 +11,7 @@ import csv
 from pathlib import Path
 from types import SimpleNamespace
 import checks
-from threadpoolctl import threadpool_limits 
+from threadpoolctl import threadpool_limits, threadpool_info #black optimization magic 
 
 
 def load_geometry(shape):
@@ -237,8 +239,12 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid, order=2):
     solve_shifted = shifted_solver(K, M, sigma)
 
     shifted_inverse = LinearOperator(K.shape, matvec=solve_shifted, dtype=float)
-    with threadpool_limits(limits=1): #I have no idea why, idk. It save 2x to 4x time!!!!
-        omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse, v0=np.ones(K.shape[0]))
+
+    #black optimization magic
+    openblas = {lib["prefix"]: 2 for lib in threadpool_info() if lib["internal_api"] == "openblas"}
+    with threadpool_limits(limits=openblas):
+        omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse)
+    
     del solve_shifted, shifted_inverse #huge space in RAM, in the GBs order    
     order = np.argsort(omega2)                  
     omega2, vecs = omega2[order], vecs[:, order]

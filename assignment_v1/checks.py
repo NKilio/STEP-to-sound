@@ -156,7 +156,7 @@ def check_sound(pressure, W, freqs, fs):
             warnings.warn("no mode radiates to the microphone")
         else:
             warnings.warn("the sound is silent. The strike excites no mode that reaches the microphone") 
-    
+    rtol
     too_high = int((freqs >= 0.45 * fs).sum())
     if too_high:
         warnings.warn(f"{too_high} modes are above {0.45*fs/1e3:.1f} kHz and were left out of the sound")

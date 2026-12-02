@@ -131,16 +131,24 @@ def convergence(shape="sphere.step", material="steel", maxhs=(0.1, 0.07, 0.05, 0
 
             error = (f.mean() - f_exact[n]) / f_exact[n] #classic error, using the mean of the values in f
 
-            #both errors above the floor and on the same side of Lamb
-            if (i > 0 and abs(error) > FLOOR and abs(errors[n][-1]) > FLOOR and error * errors[n][-1] > 0): 
+            previous = errors[n][-1] if i > 0  else None
+            if previous is None: #first mesh, nothing to compare against
+                observed_drop_text = predicted_drop_text = observed_order_text = "-"
+            elif abs(error) <= FLOOR or abs(previous) <= FLOOR: #at the limit of the comparison
+                if error * previous < 0: #croeed Lamb, a drop makes no sense
+                    observed_drop_text = predicted_drop_text = observed_order_text = "floor (crossed)"
+                else:
+                    observed_drop_text = predicted_drop_text = observed_order_text = "floor"
+            elif error * previous < 0: #crossed Lamb while both errors are real, a drop makes no sense
+                observed_drop_text = predicted_drop_text = observed_order_text = "sign"                
+            else:
                 #compares the how much the error has shrinked with the previous mesh size.
                 ratio = maxhs[i - 1] / maxh
-                observed_drop = errors[n][-1] / error  #how many times smaller the error got
+                observed_drop = previous / error  #how many times smaller the error got
                 predicted_drop = (ratio) ** (2 * order)  #theory (Pn)-> error h^(2n), so drop = ratio^(2n)
                 observed_order = np.log(observed_drop) / np.log(ratio) #the order of the error shrinkage
-                observed_drop_text, predicted_drop_text, observed_order_text = f"{observed_drop:.1f}", f"{predicted_drop:.1f}", f"{observed_order:.1f}"
-            else:  #the first mesh has nothing to compare with
-                observed_drop_text = predicted_drop_text = observed_order_text = "-"
+                observed_drop_text, predicted_drop_text = f"{observed_drop:.1f}", f"{predicted_drop:.1f}"
+                observed_order_text = f"{observed_order:.1f}"
             
             if (f.max() - f.min()) / f.mean() > 0.01:   #a real group splits by far less than 1 %
                 observed_drop_text = predicted_drop_text = observed_order_text = "mixed"
