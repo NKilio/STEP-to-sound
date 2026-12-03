@@ -1,17 +1,19 @@
 import os
 os.environ.setdefault("KMP_BLOCKTIME", "0") #black optimization magic
+from threadpoolctl import threadpool_limits, threadpool_info #black optimization magic 
 import numpy as np
 import ngsolve as ng
 import scipy.sparse as sp
 from scipy.sparse.linalg import eigsh, LinearOperator
-from netgen.occ import Pnt, OCCGeometry 
-import pypardiso
 from scipy.integrate import cumulative_trapezoid
+from sksparse.cholmod import cho_factor
+import pypardiso
+from netgen.occ import Pnt, OCCGeometry 
 import csv
 from pathlib import Path
 from types import SimpleNamespace
 import checks
-from threadpoolctl import threadpool_limits, threadpool_info #black optimization magic 
+
 
 
 def load_geometry(shape):
@@ -134,8 +136,7 @@ def shifted_solver(K, M, sigma):
     Factorise K - sigma*M once and return a function that solves with it.
 
     The shifted matrix is symmetric positive definite for sigma < 0 so it is factorised 
-    with a sparse Cholesky decomposition (PARDISO, mtype=2). Only its upper triangle is
-    passed, as PARDISO expects for symmetric matrices.
+    with a sparse Cholesky decomposition (CHOLMOD, from scikit-sparse).
 
     Parameters
     ----------
@@ -153,17 +154,11 @@ def shifted_solver(K, M, sigma):
         Used as the shift-invert operator for eigsh.
     """
     shifted = (K - sigma * M).tocsr()
-    solver = pypardiso.PyPardisoSolver(mtype=2)
-
-    upper = sp.triu(shifted, format="csr")
-
-    solver.factorize(upper)   
+    factor = cho_factor(shifted) 
 
     def solve(b):
-        return solver.solve(upper, b)
-    
-    solve.free = lambda: solver.free_memory(everything=True) #black magic. pardiso's factorization lines in MKl memory
-                                                             #deleting the python object doesnt free it
+        return factor.solve(b)
+
     return solve
 
 
@@ -247,20 +242,13 @@ def solve_modes(mesh, mu, lam, rho, n_modes, n_rigid, order=2):
 
     #black optimization magic
     openblas = {lib["prefix"]: 2 for lib in threadpool_info() if lib["internal_api"] == "openblas"}
-    try:
-        with threadpool_limits(limits=openblas):
-            omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse, tol=1e-10, v0=v0)
-            #1e-10 is far below the FEM error, and avoids a restart
-    finally:
-        solve_shifted.free()  #always free the memory, even if an error occurs on the try part
+    with threadpool_limits(limits=openblas):
+        omega2, vecs = eigsh(K, n_modes + n_rigid, M=M, sigma=sigma, which="LM", OPinv=shifted_inverse, tol=1e-10, v0=v0)
+        #1e-10 is far below the FEM error, and avoids a restart
     
     del solve_shifted, shifted_inverse #drops the shifted matrix the solver still holds (the factorisation is freed above)   
     sort = np.argsort(omega2)                  
     omega2, vecs = omega2[sort], vecs[:, sort]
-
-    for k in range(vecs.shape[1]):
-        d = vecs[:, k]
-        vecs[:, k] = d / np.sqrt(d @ (M @ d)) 
 
     freqs = np.sqrt(np.abs(omega2)) / (2 * np.pi)
     rigid = freqs[:n_rigid]
@@ -424,6 +412,21 @@ def strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction
     return(i,d,F,b,density)
 
 
+
+def exp_table(lam, n, fs):
+    """
+    A cool way to do e^{λt} for t=[1,....,n] more efficiently. Instead of taking all the exponential we cut the list t into blocks
+    and calculate the exponential at the start of every block e^(λ*t0) and at the inside for the first block e^(λ*t)
+    Then instead of n exponentials, if a=int(np.sqrt(n)) we need to caclulate ⌈n/a⌉ + a exponentials and then do ⌈n/a⌉*a 
+    multipications. In total we calculate (2a exponentials + (n+3a) multiplications) which is faster than (n exponentials) for n>=400
+    """
+    block = max(1, int(np.sqrt(n)))
+    blocks = -(-n // block) #number of blocks rounded up (⌈n/1024⌉)
+    inside = np.exp(lam * np.arange(block) / fs) #e^(lam tau) inside one block
+    starts = np.exp(lam * np.arange(blocks) * block / fs)  #e^(lam t0) at every block start
+    return (starts[:, None] * inside[None, :]).ravel()[:n]
+
+
 def modal_response(freqs, eta, b, tau, F0, duration):
     """
     Response of every mode to the strike, sampled for audio.
@@ -471,26 +474,27 @@ def modal_response(freqs, eta, b, tau, F0, duration):
     s = np.linspace(0.0, tau, 400) #discretization of contact time
     pulse_s = F0 * np.sin(np.pi * s / tau) #force modeled as a half sine pulse
     pulse_t = np.where(t <= tau, F0 * np.sin(np.pi * t / tau), 0.0) #duuring the contact the pulse is modeled
-                            #as a half sine, after it there is no force
+                                                                                         #as a half sine, after it there is no force
+    #a True/False array, True while there is still contact
+    in_contact = t <= s[-1]
+    #the contact time
+    t_c = t[in_contact]
 
     #the responce of each mode at every sampling time
-    # q   = np.zeros((len(freqs), len(t))) #they are not used anywhere else on thir own right now and are huge in memory
-    # qd  = np.zeros((len(freqs), len(t))) #so they are not needed to be kept, only to calculate qdd
     qdd = np.zeros((len(freqs), len(t)))
     for k in range(len(freqs)):
         # Integral on the contact time of the pulse times e^{-λs}, calculated with the trapeziod rule
         #and returns the integral at every point as a cumsum
         S_tau = cumulative_trapezoid(pulse_s * np.exp(-lamda[k] * s), s, initial=0)
 
-        #The integral on the sampling times as an interpolation of S_tau, split in real and imaginary parts.
-        #For any t beyond tau interp returns S[-1] (the last value)
-        S = np.interp(t, s, S_tau.real) + 1j * np.interp(t, s, S_tau.imag)
+        #after the conta ends the integral stops expanding and has the value of S_tau[-1], the last value during contact time.
+        #the array is as such prefilled by S_tau[-1] and onyl the values during the contact get updated
+        S = np.full(len(t), S_tau[-1]) 
+        S[in_contact] = np.interp(t_c, s, S_tau) #during contacct
 
-        expo = np.exp(lamda[k] * t) * S  # e^(lamda t) S(t)
-        q_k   = b[k] / wd[k] * expo.imag  # amplitude --> q  = b/wd * Im(e^(lamda t) S)
-        qd_k  = b[k] / wd[k] * (lamda[k] * expo).imag  # velocity --> q' = b/wd * Im(lamda e^(lamda t) S)
-        qdd[k] = b[k] * pulse_t - 2 * zeta * w[k] * qd_k - w[k]**2 * q_k  # acceleration from -->
-                                                        #--> q'' = b*F0*g(t) - 2*zeta*w*q' - w^2*q
+        expo = exp_table(lamda[k], len(t), fs) * S # e^(lamda t)*S(t) with the exponential table
+        qdd[k] = b[k] / wd[k] * (lamda[k] ** 2 * expo).imag + b[k] * pulse_t  #--> q'' = b/wd * Im(lamda^2 e^(lamda t) S) + b*F0*g(t)
+                                                                              #the exact formula for qdd
     return(fs, t, s, pulse_s, qdd)
 
 
@@ -536,10 +540,8 @@ def radiation_weights(mesh, fes, vecs, freqs, mic, fs):
             coefficients[:] = mode_k      #loads moad's k coefficients into grid_func
             dot = ng.InnerProduct(grid_func, normal_p)    #motion along the normal
             kr = 2 * np.pi * f / c_air * dist_mic  #the phase delay, as an ngsolve function
-            real = ng.Integrate(dot * ng.cos(kr) / dist_mic, mesh, ng.BND, order=8)
-            imag = ng.Integrate(dot * ng.sin(kr) / dist_mic, mesh, ng.BND, order=8)
-            W[k] = rho_air / (4 * np.pi) * np.hypot(real, imag) #how strongly mode k reaches the microphone
-
+            integral = ng.Integrate(dot * ng.exp(1j * kr) / dist_mic, mesh, ng.BND, order=8)
+            W[k] = rho_air / (4 * np.pi) * abs(integral) #how strongly mode k reaches the microphone
 
     return W
 

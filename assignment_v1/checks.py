@@ -3,7 +3,8 @@ import warnings
 import numpy as np
 
 
-PER_WAVELENGTH = {1: 8, 2: 4, 3: 2.5, 4: 2}
+#rough estimates of the amout of elements needed per wavelength for a mode to be able to resolve
+PER_WAVELENGTH = {1: 8, 2: 4, 3: 2.5, 4: 2, 5: 1.8, 6: 1.7}
 
 def short_warning(message, category, filename, lineno, line=None):
     return f"{message}\n"
@@ -79,8 +80,8 @@ def check_inputs(viewer, maxh, order, n_modes, n_rigid, radius, tau, F0, duratio
     for name, value in [("maxh", maxh), ("radius", radius)]:
         if value is not None and value <= 0:
             raise ValueError(f"{name} must be positive, got {value}")
-    if order not in (1, 2, 3, 4):
-        raise ValueError(f"order must be 1, 2, 3 or 4")
+    if order not in (1, 2, 3, 4, 5, 6):
+        raise ValueError(f"order must be 1, 2, 3, 4, 5 or 6")
     if n_modes < 1:
         raise ValueError(f"n_modes must be at least 1, got {n_modes}")
     if n_rigid < 0:
