@@ -81,8 +81,31 @@ def make_mesh(solid, maxh, size, order=2):
     if maxh is None:  
         maxh = size / 10  #default maxh size if given no input   
     mesh = ng.Mesh(OCCGeometry(solid).GenerateMesh(maxh=maxh))
-    mesh.Curve(order)
+    mesh.Curve(order + 1) #the "+1" helps with the geometry error
     return mesh, maxh
+
+def mesh_size(mesh, order):
+    """
+    Measured element size of a mesh.
+    Each element's size is the edge of a regular tetrahedron with the same volume.
+
+    Parameters
+    ----------
+    mesh: ngsolve.Mesh
+        Thetraaahedral mesh of the solid
+    order: int
+        The order of the elements
+
+    Returns
+    -------
+    median, largest, power mean (the volume-weighted mean of h^(2p), back to a length:
+    the global size that matches how the error builds up for order p)
+    """
+    volumes = ng.Integrate(ng.CoefficientFunction(1), mesh, element_wise=True).NumPy()
+    sizes = np.cbrt(6 * np.sqrt(2) * volumes)
+    power = (np.sum(volumes * sizes ** (2 * order)) / np.sum(volumes)) ** (1 / (2 * order))
+    h_mean = np.cbrt(6 * np.sqrt(2) * volumes.sum() / len(volumes))   #regular-tet edge of the mean element volume
+    return np.median(sizes), sizes.max(), power, h_mean
 
 
 def load_material(material):
@@ -153,7 +176,7 @@ def shifted_solver(K, M, sigma):
         solve(b) returns x with (K - sigma*M) x = b, reusing the factorisation.
         Used as the shift-invert operator for eigsh.
     """
-    shifted = (K - sigma * M).tocsr()
+    shifted = (K - sigma * M).tocsc()
     factor = cho_factor(shifted) 
 
     def solve(b):
