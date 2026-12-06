@@ -380,9 +380,9 @@ def describe_mode(res, k):
     #how hard the strike excites the mode relatie to the most excited mode
     excited = np.abs(res.b[k]) / np.abs(res.b).max()    
     #radiation weight relative to the best radiating mode
-    radiation = abs(res.W[k]) / res.W.max()
+    radiation = abs(res.W[k]) / np.abs(res.W).max()
     #how loud the mode in in the sound relative to the loudest mode
-    peaks = res.W * np.maximum(res.qdd.max(axis=1), -res.qdd.min(axis=1))  
+    peaks = np.abs(res.W) * np.maximum(res.qdd.max(axis=1), -res.qdd.min(axis=1))  
     in_sound = peaks[k] / peaks.max()
 
     #text displayed on screen 

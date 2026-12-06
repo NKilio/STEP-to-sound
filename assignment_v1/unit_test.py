@@ -79,7 +79,7 @@ def test_modal_response():
     #example parameters for the strike. f is the initialized frequency of a mode
     #b is also initialized since they is no strike to calculate it from
     f0, eta, b, tau, F0 = 440.0, 0.01, 0.7, 2e-3, 100.0
-    fs, t, s, pulse_s, qdd = modal_response(np.array([f0]), eta, np.array([b]), tau, F0, 0.02)
+    fs, t, s, pulse_s, qdd, qdd_quad = modal_response(np.array([f0]), eta, np.array([b]), tau, F0, 0.02)
     w, zeta = 2 * np.pi * f0, eta / 2
 
     def force(time):

@@ -527,8 +527,8 @@ def modal_response(freqs, eta, b, tau, F0, duration):
 
 def radiation_weights(mesh, fes, vecs, freqs, mic, fs): 
     """
-    Pressure per unit modal acceleration at the microphone.
-    How strongly each mode radiates to the microphone.
+    complex, size = pressure per unit modal acceleration, angle = arrival phase.
+    How strongly each mode radiates to the microphone and at what angle.
     Each surface patch is treated as a point source.
 
     Parameters
@@ -567,7 +567,7 @@ def radiation_weights(mesh, fes, vecs, freqs, mic, fs):
             coefficients[:] = mode_k      #loads moad's k coefficients into grid_func
             dot = ng.InnerProduct(grid_func, normal_p)    #motion along the normal
             kr = 2 * np.pi * f / c_air * dist_mic  #the phase delay, as an ngsolve function
-            integral = ng.Integrate(dot * ng.exp(1j * kr) / dist_mic, mesh, ng.BND, order=8)
+            integral = ng.Integrate(dot * ng.exp(-1j * kr) / dist_mic, mesh, ng.BND, order=8)
             W[k] = rho_air / (4 * np.pi) * integral #how strongly mode k reaches the microphone and at what angle
 
     return W
@@ -734,7 +734,7 @@ def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, 
 
     #.__dict__.update updates only the chosen entries in the new one
     new.__dict__.update(strike_point=strike_point, direction=direction, radius=radius, tau=tau, F0=F0, i=i, d=d, F=F, 
-                        b=b, density=density, fs=fs, t=t, s=s, pulse_s=pulse_s, qdd=qdd, pressure=pressure)    
+                        b=b, density=density, fs=fs, t=t, s=s, pulse_s=pulse_s, qdd=qdd, qdd_quad=qdd_quad, pressure=pressure)    
     checks.check_sound(pressure, res.W, res.freqs, fs)
     return new    
 
