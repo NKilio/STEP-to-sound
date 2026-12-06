@@ -104,8 +104,7 @@ def mesh_size(mesh, order):
     volumes = ng.Integrate(ng.CoefficientFunction(1), mesh, element_wise=True).NumPy()
     sizes = np.cbrt(6 * np.sqrt(2) * volumes)
     power = (np.sum(volumes * sizes ** (2 * order)) / np.sum(volumes)) ** (1 / (2 * order))
-    h_mean = np.cbrt(6 * np.sqrt(2) * volumes.sum() / len(volumes))   #regular-tet edge of the mean element volume
-    return np.median(sizes), sizes.max(), power, h_mean
+    return np.median(sizes), sizes.max(), power
 
 
 def load_material(material):
@@ -505,6 +504,9 @@ def modal_response(freqs, eta, b, tau, F0, duration):
 
     #the responce of each mode at every sampling time
     qdd = np.zeros((len(freqs), len(t)))
+    #qdd a quarter period later, for the arrival phase at the mic
+    qdd_quad = np.zeros((len(freqs), len(t))) 
+
     for k in range(len(freqs)):
         # Integral on the contact time of the pulse times e^{-λs}, calculated with the trapeziod rule
         #and returns the integral at every point as a cumsum
@@ -518,7 +520,9 @@ def modal_response(freqs, eta, b, tau, F0, duration):
         expo = exp_table(lamda[k], len(t), fs) * S # e^(lamda t)*S(t) with the exponential table
         qdd[k] = b[k] / wd[k] * (lamda[k] ** 2 * expo).imag + b[k] * pulse_t  #--> q'' = b/wd * Im(lamda^2 e^(lamda t) S) + b*F0*g(t)
                                                                               #the exact formula for qdd
-    return(fs, t, s, pulse_s, qdd)
+        qdd_quad[k] = -b[k] / wd[k] * (lamda[k] ** 2 * expo).real   #imaginary part of the complex qdd
+
+    return(fs, t, s, pulse_s, qdd, qdd_quad)
 
 
 def radiation_weights(mesh, fes, vecs, freqs, mic, fs): 
@@ -556,7 +560,7 @@ def radiation_weights(mesh, fes, vecs, freqs, mic, fs):
     dist_mic = ng.sqrt((ng.x - mic[0]) ** 2 + (ng.y - mic[1]) ** 2 + (ng.z - mic[2]) ** 2)  #distance from the microphone 
                                                                                             #as ngsolve function
     """Radiation Weights"""
-    W = np.zeros(len(freqs))
+    W = np.zeros(len(freqs), dtype=complex)
     for k, f in enumerate(freqs):
         if f < 0.45*fs: #audible frequencies
             mode_k = vecs[:, k]
@@ -564,12 +568,12 @@ def radiation_weights(mesh, fes, vecs, freqs, mic, fs):
             dot = ng.InnerProduct(grid_func, normal_p)    #motion along the normal
             kr = 2 * np.pi * f / c_air * dist_mic  #the phase delay, as an ngsolve function
             integral = ng.Integrate(dot * ng.exp(1j * kr) / dist_mic, mesh, ng.BND, order=8)
-            W[k] = rho_air / (4 * np.pi) * abs(integral) #how strongly mode k reaches the microphone
+            W[k] = rho_air / (4 * np.pi) * integral #how strongly mode k reaches the microphone and at what angle
 
     return W
 
 
-def total_pressure(W, qdd, freqs, fs, t):
+def total_pressure(W, qdd, qdd_quad, freqs, fs, t):
     """
     Sound's pressure at the microphone, calcculated form the sum  of all mode's contributions
     for the audible modes(the ones with frequencies below 0.45*fs)
@@ -580,6 +584,8 @@ def total_pressure(W, qdd, freqs, fs, t):
         Radiation weights: pressure at the microphone per unit modal acceleration of each mode
     qdd: ndarray, shape (n_modes, n_samples)
         Modal accelerations at the sample times.
+    qdd_quad: ndarray, shape (n_modes, n_samples)
+        The same accelerations a quarter period later (imaginary part of the complex acceleration).
     freqs: ndarray, shape (n_modes,)
         Elastic mode's frequencies in increasing order
     fs: int
@@ -598,13 +604,13 @@ def total_pressure(W, qdd, freqs, fs, t):
         if freqs[k] < 0.45 * fs:  #with 44100 sample per second, the biggest frequency that can be represented
                 #is half of that (22050). 0,45*fs instead of 0,5*fs for safety
             #Also the human hearing limit is around 20kHz, so no reason to calculate above that
-            pressure += W[k] * qdd[k]   # W[k]*qdd[k] --> mode k’s contribution to the pressure at the mic
-                                    #Adds them up for every mode at every sampling time]
+            pressure += W[k].real * qdd[k] - W[k].imag * qdd_quad[k]   #Re(W_k * (qdd_k + i qdd_quad_k))
+
     return pressure
 
 
 def case(shape, material="steel", maxh=None, order=2, n_modes=51, n_rigid=6, strike_point=None,
-         radius=None, tau=1.0e-4, F0=100.0, direction=None, mic=None, duration=3.0, viewer=None):
+         radius=None, tau=1.0e-4, F0=100.0, direction=None, mic=None, duration=3.0, viewer=None, verbose=True):
     """
     Runs the whole pipeline:
     
@@ -677,9 +683,9 @@ def case(shape, material="steel", maxh=None, order=2, n_modes=51, n_rigid=6, str
     checks.check_mic(mic, centre, points, size) #checks the microphone's position    
     i, d, F, b, density = strike_force(mesh, fes, vecs, points, point_normals, strike_point, direction, radius)
     checks.check_strike(points, i, strike_point, radius, maxh, size, d, point_normals, limit=0.3) #checks the strike
-    fs, t, s, pulse_s, qdd = modal_response(freqs, eta, b, tau, F0, duration)
+    fs, t, s, pulse_s, qdd, qdd_quad = modal_response(freqs, eta, b, tau, F0, duration)
     W = radiation_weights(mesh, fes, vecs, freqs, mic, fs)
-    pressure = total_pressure(W, qdd, freqs, fs, t)
+    pressure = total_pressure(W, qdd, qdd_quad, freqs, fs, t)
     checks.check_sound(pressure, W, freqs, fs) #checks the sound
 
     return SimpleNamespace(**locals())
@@ -721,8 +727,8 @@ def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, 
     i, d, F, b, density = strike_force(res.mesh, res.fes, res.vecs, res.points, res.point_normals,
                                        strike_point, direction, radius)
     checks.check_strike(res.points, i, strike_point, radius, res.maxh, res.size, d, res.point_normals) #checks the strike
-    fs, t, s, pulse_s, qdd = modal_response(res.freqs, res.eta, b, tau, F0, res.duration)
-    pressure = total_pressure(res.W, qdd, res.freqs, fs, t)
+    fs, t, s, pulse_s, qdd, qdd_quad = modal_response(res.freqs, res.eta, b, tau, F0, res.duration)
+    pressure = total_pressure(res.W, qdd, qdd_quad, res.freqs, fs, t)
 
     new = SimpleNamespace(**vars(res)) #a copy of res
 
@@ -731,3 +737,5 @@ def strike_again(res, strike_point=None, direction=None, radius=None, tau=None, 
                         b=b, density=density, fs=fs, t=t, s=s, pulse_s=pulse_s, qdd=qdd, pressure=pressure)    
     checks.check_sound(pressure, res.W, res.freqs, fs)
     return new    
+
+

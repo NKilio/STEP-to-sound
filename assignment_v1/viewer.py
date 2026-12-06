@@ -337,7 +337,7 @@ def mode_view(res, moving, n_frames=32, exaggeration=0.1, start=0):
 
     def play_mode(button):
         loudest = np.abs(res.pressure).max() 
-        p = res.W[pick.value] * res.qdd[pick.value]      
+        p = abs(res.W[pick.value]) * res.qdd[pick.value]      
         sound_box.clear_output()
         with sound_box:
             display(Audio(p / max(loudest, np.abs(p).max()), rate=res.fs,
@@ -380,7 +380,7 @@ def describe_mode(res, k):
     #how hard the strike excites the mode relatie to the most excited mode
     excited = np.abs(res.b[k]) / np.abs(res.b).max()    
     #radiation weight relative to the best radiating mode
-    radiation = res.W[k] / res.W.max()
+    radiation = abs(res.W[k]) / res.W.max()
     #how loud the mode in in the sound relative to the loudest mode
     peaks = res.W * np.maximum(res.qdd.max(axis=1), -res.qdd.min(axis=1))  
     in_sound = peaks[k] / peaks.max()
@@ -449,7 +449,7 @@ def motion_animated(res, t_window, n_frames=60, fade=None, exaggeration=0.1,
 """viewer option"""
 
 
-def show_mode(res, k, exaggeration=0.1, n_frames=32, viewer=None):
+def show_mode(res, k=0, exaggeration=0.1, n_frames=32, viewer=None):
     """Animate mode k of the solid"""
     viewer = viewer or res.viewer  #use the viewer chosen on case, except if explicitly asked for a viewer
     if viewer == "k3d":
